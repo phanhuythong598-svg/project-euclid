@@ -206,6 +206,8 @@ export function solveTriangle(input) {
 const cloneKnown = (k) => (k ? { ...k } : null);
 const round = (x) => Math.round(x * 1e6) / 1e6;
 const vn = (x) => String(round(x)).replace(".", ",");
+/** Full-precision Vietnamese number, for messages about values that differ only beyond 6 decimals. */
+const vnp = (x) => String(+x.toPrecision(15)).replace('.', ',');
 
 function applyTypeConstraints(type, v, sides, angles, notes) {
   const V = ANGLES[v];
@@ -219,14 +221,14 @@ function applyTypeConstraints(type, v, sides, angles, notes) {
   };
   if (type === 'right') {
     if (angles[v] && Math.abs(angles[v].value - 90) > TOL.typeAngle) {
-      return err('CONTRADICTION', `Đã chọn tam giác vuông tại ${V} nhưng góc ${V} nhập vào là ${angles[v].value}° (≠ 90°).`);
+      return err('CONTRADICTION', `Đã chọn tam giác vuông tại ${V} nhưng góc ${V} nhập vào là ${vnp(angles[v].value)}° (≠ 90°).`);
     }
     set(angles, ANGLES, v, 90, `Tam giác vuông tại ${V} ⇒ ${V} = 90°.`);
   }
   if (type === 'equilateral') {
     for (let i = 0; i < 3; i++) {
       if (angles[i] && Math.abs(angles[i].value - 60) > TOL.typeAngle) {
-        return err('CONTRADICTION', `Tam giác đều có mọi góc bằng 60°, nhưng góc ${ANGLES[i]} = ${angles[i].value}°.`);
+        return err('CONTRADICTION', `Tam giác đều có mọi góc bằng 60°, nhưng góc ${ANGLES[i]} = ${vnp(angles[i].value)}°.`);
       }
     }
     for (let i = 0; i < 3; i++) set(angles, ANGLES, i, 60, `Tam giác đều ⇒ ${ANGLES[i]} = 60°.`);
@@ -253,7 +255,7 @@ function applyTypeConstraints(type, v, sides, angles, notes) {
       }
       if (angles[j] && angles[k] && !angles[v]) {
         if (angles[j].value >= 90) {
-          return err('CONTRADICTION', `${pre}: góc ở đáy ${ANGLES[j]} = ${angles[j].value}° phải nhỏ hơn 90°.`);
+          return err('CONTRADICTION', `${pre}: góc ở đáy ${ANGLES[j]} = ${vnp(angles[j].value)}° phải nhỏ hơn 90°.`);
         }
       }
     }
@@ -355,7 +357,7 @@ function solveSSA(sides, angles, ai) {
   const info = { ok: true, caseId: 'SSA', ai, j, k, sinY, areaAngle: ai, branches: [] };
   const asinDeg = (s) => Math.asin(Math.min(1, s)) / DEG;
   const tooShort = () =>
-    err('NO_TRIANGLE', `Không tồn tại tam giác: sin ${ANGLES[j]} = ${SIDES[j]}·sin ${ANGLES[ai]} / ${SIDES[ai]} ≈ ${vn(sinY)} > 1 (cạnh ${SIDES[ai]} quá ngắn).`);
+    err('NO_TRIANGLE', `Không tồn tại tam giác: sin ${ANGLES[j]} = ${SIDES[j]}·sin ${ANGLES[ai]} / ${SIDES[ai]} ≈ ${round(sinY) > 1 ? vn(sinY) : vnp(sinY)} > 1 (cạnh ${SIDES[ai]} quá ngắn).`);
   let branches; // [{ Y, valid }]
   if (X >= 90) {
     // A right or obtuse X needs the opposite side to be the longest: then exactly one (acute) Y.
@@ -521,12 +523,12 @@ function checkType(sol, type, v) {
   const sameSide = (p, q) => Math.abs(p - q) <= TOL.typeSideRel * Math.max(p, q);
   const sameAngle = (p, q) => Math.abs(p - q) <= TOL.typeAngle;
   if (type === 'right' && !sameAngle(g[v], 90)) {
-    return `đã chọn tam giác vuông tại ${ANGLES[v]} nhưng theo dữ kiện góc ${ANGLES[v]} ≈ ${vn(g[v])}° (≠ 90°).`;
+    return `đã chọn tam giác vuông tại ${ANGLES[v]} nhưng theo dữ kiện góc ${ANGLES[v]} ≈ ${vnp(g[v])}° (≠ 90°).`;
   }
   if (type === 'isosceles') {
     const [j, k] = others(v);
     if (!sameSide(s[j], s[k]) || !sameAngle(g[j], g[k])) {
-      return `đã chọn tam giác cân tại ${ANGLES[v]} nhưng theo dữ kiện ${SIDES[j]} ≈ ${vn(s[j])} ≠ ${SIDES[k]} ≈ ${vn(s[k])}.`;
+      return `đã chọn tam giác cân tại ${ANGLES[v]} nhưng theo dữ kiện ${SIDES[j]} ≈ ${vnp(s[j])} ≠ ${SIDES[k]} ≈ ${vnp(s[k])}.`;
     }
   }
   if (type === 'equilateral') {

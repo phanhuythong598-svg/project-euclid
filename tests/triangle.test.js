@@ -440,6 +440,14 @@ describe('Independent review regressions', () => {
   it('reports no triangle just outside the tangent case (sin B = 1 + 5e-13)', () => {
     expect(solveTriangle({ A: 30, b: 1, a: 0.5 / (1 + 5e-13) }).error.code).toBe('NO_TRIANGLE');
   });
+  it('messages near a strict boundary show enough digits to be meaningful', () => {
+    const m1 = solveTriangle({ A: 30, b: 1, a: 0.5 / (1 + 5e-13) }).error.message;
+    expect(m1).not.toMatch(/≈ 1 > 1/);
+    expect(m1).toMatch(/≈ 1,0000000000005 > 1/);
+    const m2 = solveTriangle({ a: 3, b: 4, C: 90.0000001, type: 'right', vertex: 'C' }).error.message;
+    expect(m2).toMatch(/90,0000001°/);
+    expect(solveTriangle({ a: 4, A: 60.005, type: 'equilateral' }).error.message).toMatch(/60,005°/);
+  });
   it('still finds the single right-angle solution in the exact tangent case', () => {
     for (const [a, b, A] of [[5, 10, 30], [1, 2, 30], [Math.sqrt(3) / 2, 1, 60]]) {
       const r = solveTriangle({ a, b, A });
