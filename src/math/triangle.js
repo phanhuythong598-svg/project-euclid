@@ -23,9 +23,26 @@ export const TOL = {
   // shapes get the label; a 2.9e-8° deviation from 90° is a real, non-right triangle.
   classifyAngle: 1e-9, // degrees
   classifySideRel: 1e-10,
+  // A triangle type the user selects is a hard constraint: only floating-point noise is tolerated,
+  // never the rounding tolerance used for redundant data.
+  typeAngle: 1e-9, // degrees
+  typeSideRel: 1e-10,
 };
 
 const others = (i) => [0, 1, 2].filter((k) => k !== i);
+
+/** Third angle 180° − p − q, subtracting the larger angle from 180 first (exact for it ≥ 90°). */
+function thirdAngle(p, q) {
+  const [hi, lo] = p >= q ? [p, q] : [q, p];
+  return 180 - hi - lo;
+}
+/**
+ * sin of the third angle r = 180° − p − q. When r is obtuse its stored value near 180° has an absolute
+ * rounding of ~ulp(180°); sin(p + q) avoids that loss (p + q < 90° is then computed to full precision).
+ */
+function sinThird(p, q, r) {
+  return r > 90 ? Math.sin((p + q) * DEG) : sinD(r);
+}
 
 /** Kahan's numerically stable Heron formula. Returns 0 for (near-)degenerate input. */
 export function heronArea(a, b, c) {
@@ -136,8 +153,15 @@ export function solveTriangle(input) {
   const solutions = [];
   const rejected = [];
   const warnings = [...(path.warnings || [])];
+  const unsound = [];
   for (const raw of path.candidates) {
     const sol = finalize(raw, path);
+    // A solution is reported only if it passes independent verification (finite, positive values,
+    // all identities hold). Otherwise the numbers cannot be trusted at double precision.
+    if (!sol.verification.pass) {
+      unsound.push(sol);
+      continue;
+    }
     const mism = checkAgainstKnowns(sol, sides, angles);
     const typeErr = checkType(sol, type, v);
     if (typeErr) mism.bad.push(typeErr);
@@ -148,6 +172,15 @@ export function solveTriangle(input) {
     sol.warnings = mism.warn;
     solutions.push(sol);
   }
+  if (!solutions.length && !rejected.length) {
+    return err(
+      'NUMERIC',
+      'Không thể tính chính xác với dữ kiện này: các giá trị quá lớn hoặc quá nhỏ so với khả năng biểu diễn số ' +
+        'của máy tính, nên kết quả không vượt qua kiểm tra độc lập.',
+      { unsound },
+    );
+  }
+  if (unsound.length) warnings.push('Một nghiệm đã bị loại vì không vượt qua kiểm tra độc lập (giới hạn độ chính xác số máy).');
   if (!solutions.length) {
     const reasons = rejected.flatMap((r) => r.reasons);
     return err('CONTRADICTION', 'Dữ kiện mâu thuẫn: ' + [...new Set(reasons)].join(' '), { rejected });
@@ -185,14 +218,14 @@ function applyTypeConstraints(type, v, sides, angles, notes) {
     return false;
   };
   if (type === 'right') {
-    if (angles[v] && Math.abs(angles[v].value - 90) > TOL.angleAbs) {
+    if (angles[v] && Math.abs(angles[v].value - 90) > TOL.typeAngle) {
       return err('CONTRADICTION', `Đã chọn tam giác vuông tại ${V} nhưng góc ${V} nhập vào là ${angles[v].value}° (≠ 90°).`);
     }
     set(angles, ANGLES, v, 90, `Tam giác vuông tại ${V} ⇒ ${V} = 90°.`);
   }
   if (type === 'equilateral') {
     for (let i = 0; i < 3; i++) {
-      if (angles[i] && Math.abs(angles[i].value - 60) > TOL.angleAbs) {
+      if (angles[i] && Math.abs(angles[i].value - 60) > TOL.typeAngle) {
         return err('CONTRADICTION', `Tam giác đều có mọi góc bằng 60°, nhưng góc ${ANGLES[i]} = ${angles[i].value}°.`);
       }
     }
@@ -261,19 +294,24 @@ function solveAngles(sides, angles) {
   let derivedAngle = -1;
   if (missing >= 0) {
     const [j, k] = others(missing);
-    ang[missing] = 180 - ang[j] - ang[k];
+    ang[missing] = thirdAngle(ang[j], ang[k]);
     derivedAngle = missing;
   } else {
     // All three known (within tolerance of 180°). Recompute the least trusted one so the sum is exact.
     const order = [0, 1, 2].sort((x, y) => (angles[x].source === 'constraint') - (angles[y].source === 'constraint'));
     const last = order[2];
     const [j, k] = others(last);
-    ang[last] = 180 - ang[j] - ang[k];
+    ang[last] = thirdAngle(ang[j], ang[k]);
     derivedAngle = last;
   }
   const ref = pickIndex(sides);
-  const ratio = sides[ref].value / sinD(ang[ref]);
-  const s = ang.map((g, i) => (i === ref ? sides[ref].value : ratio * sinD(g)));
+  const sinOf = (i) => {
+    if (i !== derivedAngle) return sinD(ang[i]);
+    const [j, k] = others(i);
+    return sinThird(ang[j], ang[k], ang[i]);
+  };
+  const ratio = sides[ref].value / sinOf(ref);
+  const s = ang.map((g, i) => (i === ref ? sides[ref].value : ratio * sinOf(i)));
   // ASA if the reference side lies between the two originally known angles.
   const adj = others(ref);
   const caseId = adj.every((i) => i !== derivedAngle) ? 'ASA' : 'AAS';
@@ -305,6 +343,9 @@ function solveSAS(sides, angles, ai) {
 
 function solveSSA(sides, angles, ai) {
   // Known: angle X (index ai), its opposite side x, and another side y (index j). Unknown: side index k.
+  // The number of solutions is decided by exact comparisons of the data where possible (x vs y), and the
+  // tangent case (sin Y = 1) by a rigorous rounding bound on the computed sin Y — never by a wide band
+  // that could merge two real solutions or invent one that does not exist.
   const j = others(ai).find((i) => sides[i]);
   const k = 3 - ai - j;
   const x = sides[ai].value;
@@ -312,29 +353,54 @@ function solveSSA(sides, angles, ai) {
   const X = angles[ai].value;
   const sinY = (y * sinD(X)) / x;
   const info = { ok: true, caseId: 'SSA', ai, j, k, sinY, areaAngle: ai, branches: [] };
-  if (sinY > 1 + 1e-12) {
-    return err('NO_TRIANGLE', `Không tồn tại tam giác: sin ${ANGLES[j]} = ${SIDES[j]}·sin ${ANGLES[ai]} / ${SIDES[ai]} ≈ ${vn(sinY)} > 1 (cạnh ${SIDES[ai]} quá ngắn).`);
+  const asinDeg = (s) => Math.asin(Math.min(1, s)) / DEG;
+  const tooShort = () =>
+    err('NO_TRIANGLE', `Không tồn tại tam giác: sin ${ANGLES[j]} = ${SIDES[j]}·sin ${ANGLES[ai]} / ${SIDES[ai]} ≈ ${vn(sinY)} > 1 (cạnh ${SIDES[ai]} quá ngắn).`);
+  let branches; // [{ Y, valid }]
+  if (X >= 90) {
+    // A right or obtuse X needs the opposite side to be the longest: then exactly one (acute) Y.
+    if (!(x > y)) {
+      return err('NO_TRIANGLE', `Không tồn tại tam giác: góc ${ANGLES[ai]} = ${vn(X)}° không nhọn nên cạnh ${SIDES[ai]} phải dài hơn cạnh ${SIDES[j]}.`);
+    }
+    const Y1 = asinDeg(sinY);
+    branches = [{ Y: Y1, valid: true }, { Y: 180 - Y1, Z: Y1 - X, valid: false }];
+  } else {
+    // Relative rounding error of sinY = y·sin(X·π/180)/x: the degree→radian conversion contributes
+    // about |θ·cot θ| ulp to sin, plus a few ulp for sin, ×, ÷. 8ε·(1 + |θ·cot θ|) bounds it safely.
+    const t = X * DEG;
+    const e = 8 * Number.EPSILON * (1 + Math.abs(t / Math.tan(t)));
+    if (sinY > 1 + e) return tooShort();
+    if (sinY >= 1 - e) {
+      branches = [{ Y: 90, valid: true }]; // tangent: x equals the height y·sin X
+    } else if (x >= y) {
+      // x = y: isosceles, Y = X exactly; x > y: the obtuse alternative would exceed 180°.
+      const Y1 = x === y ? X : asinDeg(sinY);
+      branches = [{ Y: Y1, valid: true }, { Y: 180 - Y1, Z: Y1 - X, valid: false }];
+    } else {
+      const Y1 = asinDeg(sinY);
+      // second branch: Z = 180 − X − (180 − Y1) = Y1 − X, computed directly (no rounding near 180°)
+      branches = [{ Y: Y1, valid: true }, { Y: 180 - Y1, Z: Y1 - X, valid: true }];
+    }
   }
-  const Ys = sinY >= 1 - 1e-12 ? [90] : [Math.asin(sinY) / DEG, 180 - Math.asin(sinY) / DEG];
   info.candidates = [];
-  for (const Y of Ys) {
-    const Z = 180 - X - Y;
-    const valid = Z > 1e-9;
-    info.branches.push({ Y, Z, valid });
+  for (const b of branches) {
+    const Z = b.Z ?? thirdAngle(X, b.Y);
+    // Z > 0 follows from the case analysis; this only guards against a branch that cannot be
+    // represented in floating point (e.g. y one ulp longer than x).
+    const valid = b.valid && Z > 0;
+    info.branches.push({ Y: b.Y, Z, valid });
     if (!valid) continue;
     const s = [0, 0, 0];
     const ang = [0, 0, 0];
     s[ai] = x;
     s[j] = y;
-    s[k] = (x * sinD(Z)) / sinD(X);
+    s[k] = (x * (b.Z != null ? sinD(Z) : sinThird(X, b.Y, Z))) / sinD(X);
     ang[ai] = X;
-    ang[j] = Y;
+    ang[j] = b.Y;
     ang[k] = Z;
     info.candidates.push({ sides: s, angles: ang, branch: info.branches.length - 1 });
   }
-  if (!info.candidates.length) {
-    return err('NO_TRIANGLE', `Không tồn tại tam giác: với góc ${ANGLES[ai]} = ${X}° thì không có góc ${ANGLES[j]} phù hợp (tổng góc ≥ 180°).`);
-  }
+  if (!info.candidates.length) return tooShort();
   return info;
 }
 
@@ -397,21 +463,27 @@ export function verifySolution(sol) {
   const add = (name, error, tol = TOL.verifyRel) => checks.push({ name, error, pass: error <= tol });
   // Condition number of side-only formulas (Heron): rounding the sides by ε moves the area by ≈ ε·κ.
   const { margin } = inequalityMargin(a, b, c);
-  const kappa = L / Math.max(margin, Number.MIN_VALUE);
+  // Computed sides carry a few ulp of rounding, so the true margin may be smaller by ~4ε·L: use the
+  // conservative margin (an unknowable margin means Heron cannot confirm anything at this precision).
+  const kappa = L / Math.max(margin - 4 * Number.EPSILON * L, Number.MIN_VALUE);
   add('Tổng ba góc = 180°', Math.abs(A + B + C - 180) / 180);
   const cosLaw = (x, y, z, X) => Math.abs(x * x - (y * y + z * z - 2 * y * z * cosD(X))) / (L * L);
   add('Định lý cos cho a', cosLaw(a, b, c, A));
   add('Định lý cos cho b', cosLaw(b, c, a, B));
   add('Định lý cos cho c', cosLaw(c, a, b, C));
+  // An angle stored in degrees is exact only to 1 ulp; near 0° or 180° that moves its sine by up to
+  // ε·|t·cot t| relative (t in radians). Sine-based identities are checked within that limit.
+  const sinRep = Math.max(...[A, B, C].map((g) => Number.EPSILON * Math.abs((g * DEG) / Math.tan(g * DEG))));
+  const sinTol = TOL.verifyRel + 8 * sinRep;
   const r = [a / sinD(A), b / sinD(B), c / sinD(C)];
-  add('Định lý sin: a/sin A = b/sin B = c/sin C', (Math.max(...r) - Math.min(...r)) / Math.max(...r));
+  add('Định lý sin: a/sin A = b/sin B = c/sin C', (Math.max(...r) - Math.min(...r)) / Math.max(...r), sinTol);
   const rel = (x, y) => Math.abs(x - y) / Math.max(x, y, Number.MIN_VALUE);
   const sinAreas = [0.5 * b * c * sinD(A), 0.5 * c * a * sinD(B), 0.5 * a * b * sinD(C)];
-  add('Diện tích: ½·b·c·sin A = ½·c·a·sin B = ½·a·b·sin C', Math.max(...sinAreas.map((x) => rel(x, sol.area))));
+  add('Diện tích: ½·b·c·sin A = ½·c·a·sin B = ½·a·b·sin C', Math.max(...sinAreas.map((x) => rel(x, sol.area))), sinTol);
   add('Diện tích: công thức Heron', rel(heronArea(a, b, c), sol.area), TOL.verifyRel + 8 * Number.EPSILON * kappa);
-  const positive = [a, b, c, A, B, C].every((x) => x > 0) && sol.area > 0;
-  checks.push({ name: 'Các cạnh, góc và diện tích dương', error: positive ? 0 : 1, pass: positive });
-  const maxError = Math.max(...checks.map((x) => x.error));
+  const positive = [a, b, c, A, B, C, sol.area, sol.perimeter, ...sol.heights].every((x) => Number.isFinite(x) && x > 0);
+  checks.push({ name: 'Các cạnh, góc, diện tích, đường cao hữu hạn và dương', error: positive ? 0 : 1, pass: positive });
+  const maxError = Math.max(...checks.map((x) => (Number.isNaN(x.error) ? Infinity : x.error)));
   return { pass: checks.every((x) => x.pass), maxError, checks };
 }
 
@@ -446,16 +518,21 @@ function checkAgainstKnowns(sol, sides, angles) {
 
 function checkType(sol, type, v) {
   const { sides: s, angles: g } = sol;
-  if (type === 'right' && Math.abs(g[v] - 90) > TOL.angleAbs) return `góc ${ANGLES[v]} không vuông.`;
+  const sameSide = (p, q) => Math.abs(p - q) <= TOL.typeSideRel * Math.max(p, q);
+  const sameAngle = (p, q) => Math.abs(p - q) <= TOL.typeAngle;
+  if (type === 'right' && !sameAngle(g[v], 90)) {
+    return `đã chọn tam giác vuông tại ${ANGLES[v]} nhưng theo dữ kiện góc ${ANGLES[v]} ≈ ${vn(g[v])}° (≠ 90°).`;
+  }
   if (type === 'isosceles') {
     const [j, k] = others(v);
-    if (Math.abs(s[j] - s[k]) / Math.max(s[j], s[k]) > TOL.sideRel) {
-      return `tam giác không cân tại ${ANGLES[v]} (${SIDES[j]} ≠ ${SIDES[k]}).`;
+    if (!sameSide(s[j], s[k]) || !sameAngle(g[j], g[k])) {
+      return `đã chọn tam giác cân tại ${ANGLES[v]} nhưng theo dữ kiện ${SIDES[j]} ≈ ${vn(s[j])} ≠ ${SIDES[k]} ≈ ${vn(s[k])}.`;
     }
   }
   if (type === 'equilateral') {
-    const mx = Math.max(...s);
-    if (Math.max(...s) - Math.min(...s) > TOL.sideRel * mx) return 'các cạnh không bằng nhau nên không phải tam giác đều.';
+    if (!sameSide(s[0], s[1]) || !sameSide(s[1], s[2]) || !g.every((x) => sameAngle(x, 60))) {
+      return 'đã chọn tam giác đều nhưng theo dữ kiện các cạnh không bằng nhau.';
+    }
   }
   return null;
 }

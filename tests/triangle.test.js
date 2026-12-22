@@ -364,6 +364,119 @@ describe('Randomized near-degenerate triangles', () => {
   });
 });
 
+describe('Independent review regressions', () => {
+  // 1. A result is only ok when every solution passes independent verification with finite, positive values.
+  const sound = (s) =>
+    s.verification.pass &&
+    [...s.sides, ...s.angles, s.area, s.perimeter, ...s.heights].every((x) => Number.isFinite(x) && x > 0);
+  it('rejects results that fail verification (area underflows to 0)', () => {
+    const r = solveTriangle({ a: 1e-300, b: 1e-300, c: 1e-300 });
+    expect(r.ok).toBe(false);
+    expect(r.error.code).toBe('NUMERIC');
+  });
+  it('rejects results that fail verification (sides/area overflow)', () => {
+    const r = solveTriangle({ A: 1e-300, B: 60, a: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.error.code).toBe('NUMERIC');
+  });
+  it('every ok result over extreme inputs is verified, finite and positive', () => {
+    const inputs = [
+      { a: 1e-300, b: 1e-300, c: 1e-300 }, { a: 1e300, b: 1e300, c: 1e300 }, { a: 1e-9, b: 1e12, c: 1e12 },
+      { A: 1e-300, B: 60, a: 1 }, { A: 179.999999, B: 1e-7, a: 1 }, { b: 1e200, c: 1e200, A: 90 },
+      { a: 1, b: 1e-200, A: 30 }, { a: 1e-200, b: 1, A: 1e-200 }, { a: 5e-324, b: 5e-324, c: 5e-324 },
+    ];
+    for (const inp of inputs) {
+      const r = solveTriangle(inp);
+      if (r.ok) for (const s of r.solutions) expect(sound(s), JSON.stringify(inp)).toBe(true);
+    }
+  });
+
+  // 2. A chosen type is a hard constraint: data rounding tolerance must not admit the wrong type.
+  it('right type rejects three sides that are not exactly right', () => {
+    expect(solveTriangle({ a: 3, b: 4, c: 5.0001, type: 'right', vertex: 'C' }).error.code).toBe('CONTRADICTION');
+  });
+  it('right type rejects a given right-vertex angle that is not exactly 90°', () => {
+    expect(solveTriangle({ a: 3, b: 4, C: 90.005, type: 'right', vertex: 'C' }).error.code).toBe('CONTRADICTION');
+  });
+  it('right type rejects given acute angles that do not sum to exactly 90°', () => {
+    expect(solveTriangle({ A: 40, B: 50.004, a: 1, type: 'right', vertex: 'C' }).error.code).toBe('CONTRADICTION');
+  });
+  it('isosceles type rejects legs that differ', () => {
+    expect(solveTriangle({ a: 4, b: 4.003, c: 5, type: 'isosceles', vertex: 'C' }).error.code).toBe('CONTRADICTION');
+    expect(solveTriangle({ a: 6, A: 40, B: 40.005, type: 'isosceles', vertex: 'C' }).error.code).toBe('CONTRADICTION');
+  });
+  it('equilateral type rejects sides or angles that differ', () => {
+    expect(solveTriangle({ a: 4, b: 4, c: 4.003, type: 'equilateral' }).error.code).toBe('CONTRADICTION');
+    expect(solveTriangle({ a: 4, A: 60.005, type: 'equilateral' }).error.code).toBe('CONTRADICTION');
+  });
+  it('exact data of the chosen type is still accepted (floating-point noise only)', () => {
+    for (const inp of [
+      { a: 5, b: 12, c: 13, type: 'right', vertex: 'C' },
+      { a: 1, b: 1, c: Math.SQRT2, type: 'right', vertex: 'C' },
+      { a: 3, b: 4, C: 90, type: 'right', vertex: 'C' },
+      { A: 40, B: 50, a: 1, type: 'right', vertex: 'C' },
+      { a: 3, c: 5, type: 'right', vertex: 'C' },
+      { a: 4, b: 4, c: 5, type: 'isosceles', vertex: 'C' },
+      { b: 5, B: 30, type: 'isosceles', vertex: 'A' },
+      { a: 4, b: 4, c: 4, type: 'equilateral' },
+      { a: 4, A: 60, type: 'equilateral' },
+    ]) {
+      const r = solveTriangle(inp);
+      expect(r.ok, JSON.stringify(inp)).toBe(true);
+      expect(sound(r.solutions[0])).toBe(true);
+    }
+  });
+
+  // 3. SSA: the tangent case is decided by a rigorous rounding bound, not a wide 1e-12 band.
+  it('keeps both real solutions just inside the tangent case (sin B = 1 − 5e-13)', () => {
+    const r = solveTriangle({ A: 30, b: 1, a: 0.5 / (1 - 5e-13) });
+    expect(r.ok).toBe(true);
+    expect(r.solutions).toHaveLength(2);
+    const d = (Math.asin(1 - 5e-13) * 180) / Math.PI;
+    expect(Math.abs(r.solutions[0].angles[1] - d)).toBeLessThan(1e-5);
+    expect(Math.abs(r.solutions[1].angles[1] - (180 - d))).toBeLessThan(1e-5);
+    r.solutions.forEach((s) => expect(sound(s)).toBe(true));
+  });
+  it('reports no triangle just outside the tangent case (sin B = 1 + 5e-13)', () => {
+    expect(solveTriangle({ A: 30, b: 1, a: 0.5 / (1 + 5e-13) }).error.code).toBe('NO_TRIANGLE');
+  });
+  it('still finds the single right-angle solution in the exact tangent case', () => {
+    for (const [a, b, A] of [[5, 10, 30], [1, 2, 30], [Math.sqrt(3) / 2, 1, 60]]) {
+      const r = solveTriangle({ a, b, A });
+      expect(r.solutions, JSON.stringify({ a, b, A })).toHaveLength(1);
+      expect(Math.abs(r.solutions[0].angles[1] - 90)).toBeLessThan(1e-5);
+    }
+  });
+  it('equal sides give exactly one isosceles solution with B = A', () => {
+    for (const A of [1e-6, 10, 45, 89.9]) {
+      const r = solveTriangle({ a: 7, b: 7, A });
+      expect(r.solutions).toHaveLength(1);
+      expect(r.solutions[0].angles[1]).toBe(A);
+    }
+  });
+  it('side opposite a third angle near 180° is accurate (SSA and ASA/AAS)', () => {
+    // isosceles sliver: base angles 1e-6°, so c = 2·7·cos(1e-6°) exactly
+    const exact = 14 * Math.cos((1e-6 * Math.PI) / 180);
+    for (const inp of [{ a: 7, b: 7, A: 1e-6 }, { A: 1e-6, B: 1e-6, a: 7 }, { A: 1e-6, B: 1e-6, c: exact }]) {
+      const r = solveTriangle(inp);
+      expect(r.ok, JSON.stringify(inp)).toBe(true);
+      const s = r.solutions[0];
+      expect(Math.abs(s.sides[2] - exact) / exact, JSON.stringify(inp)).toBeLessThan(1e-14);
+      expect(Math.abs(s.sides[0] - 7) / 7).toBeLessThan(1e-14);
+      expect(sound(s)).toBe(true);
+    }
+  });
+  it('a side 1 ulp shorter than the other still yields two solutions when they exist', () => {
+    const b = 1;
+    const a = 1 - Number.EPSILON;
+    const r = solveTriangle({ a, b, A: 30 });
+    // mathematically two solutions; the second is a sliver with C ≈ 0 that must not be reported if it
+    // cannot be represented as a verified, positive triangle
+    expect(r.ok).toBe(true);
+    r.solutions.forEach((s) => expect(sound(s)).toBe(true));
+  });
+});
+
 describe('Helpers', () => {
   it('heronArea and angleOpposite', () => {
     expect(heronArea(3, 4, 5)).toBe(6);
