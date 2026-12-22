@@ -281,6 +281,18 @@ for (const [w, hgt] of [[390, 844], [320, 640]]) {
   const vb = await evaluate(`(() => { const b = document.querySelector('#viewer').getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; })()`);
   check(`Mobile ${w}px: 3D viewer fits width`, vb[0] === w && vb[1] >= 300, vb.join('×'));
   await shot(`09-mobile-${w}-top`);
+  // iPhone Safari has no element fullscreen API: the CSS overlay fallback must cover the whole screen.
+  await evaluate(`Element.prototype.requestFullscreen = undefined; Element.prototype.webkitRequestFullscreen = undefined;`);
+  await click('#btnFullscreen');
+  await sleep(300);
+  const fsRect = await evaluate(`(() => { const v = document.querySelector('#viewer'); const b = v.getBoundingClientRect(); return { pseudo: v.classList.contains('pseudo-fs'), w: Math.round(b.width), h: Math.round(b.height) }; })()`);
+  check(`Mobile ${w}px: fullscreen fallback (no API) covers the screen`, fsRect.pseudo && fsRect.w === w && fsRect.h === hgt, JSON.stringify(fsRect));
+  const vtx = await evaluate(`[...document.querySelectorAll('.lbl-vertex')].map(e => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; })`);
+  check(`Mobile ${w}px: whole triangle stays framed in fullscreen`, vtx.length === 3 && vtx.every(Boolean), JSON.stringify(vtx));
+  await shot(`09b-mobile-${w}-fullscreen-fallback`);
+  await click('#btnFullscreen');
+  await sleep(200);
+  check(`Mobile ${w}px: fullscreen fallback exits`, !(await evaluate(`document.querySelector('#viewer').classList.contains('pseudo-fs')`)));
   await click('.sample:nth-child(5)');
   await sleep(1200);
   await shot(`10-mobile-${w}-viewer`);

@@ -195,6 +195,7 @@ export function createViewer(container, { onGridStep } = {}) {
     anim: null,
     camAnim: null,
     has: false,
+    userMoved: false, // true once the user rotates, pans or zooms; cleared by every automatic fit
   };
   root.visible = false;
   buildGrid(1);
@@ -371,10 +372,14 @@ export function createViewer(container, { onGridStep } = {}) {
       ? { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }
       : { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     controls.addEventListener('change', requestRender);
-    controls.addEventListener('start', () => (state.camAnim = null));
+    controls.addEventListener('start', () => {
+      state.camAnim = null;
+      state.userMoved = true;
+    });
   }
 
   function setCameraPose(pose, animate) {
+    state.userMoved = false;
     if (mode === '2d') updateOrthoFrustum();
     if (!animate) {
       camera.position.copy(pose.pos);
@@ -455,6 +460,9 @@ export function createViewer(container, { onGridStep } = {}) {
     persp.updateProjectionMatrix();
     updateOrthoFrustum();
     mats.forEach((m) => m.resolution.set(w, h));
+    // New aspect ratio (rotation, fullscreen, window resize): keep the triangle framed unless the
+    // user has chosen their own view.
+    if (controls && !state.userMoved && !state.camAnim) setCameraPose(fitPose(), false);
     requestRender();
   }
   const ro = new ResizeObserver(resize);
@@ -511,6 +519,7 @@ export function createViewer(container, { onGridStep } = {}) {
     },
     zoom(factor) {
       state.camAnim = null;
+      state.userMoved = true;
       if (mode === '2d') {
         ortho.zoom = THREE.MathUtils.clamp(ortho.zoom * factor, controls.minZoom, controls.maxZoom);
         ortho.updateProjectionMatrix();
