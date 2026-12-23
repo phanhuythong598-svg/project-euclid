@@ -1,170 +1,201 @@
 <!doctype html>
-<html lang="vi">
+<html lang="vi" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#05080f" />
-    <meta name="description" content="Euclid — giải tam giác chính xác: SSS, SAS, ASA, AAS, SSA, có lời giải từng bước và mô hình 3D." />
-    <title>Euclid · Giải tam giác</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2305080f'/%3E%3Cpath d='M16 6 L27 25 H5 Z' fill='none' stroke='%235ea2ff' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content="Euclid Studio giải tam giác từ ba dữ kiện bất kỳ, kèm hình vẽ đúng tỷ lệ và cách tính từng bước." />
+    <title>Euclid Studio – Giải tam giác</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23ffffff'/%3E%3Cpath d='M12 6 L27 25 H5 Z' fill='none' stroke='%230b6353' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=STIX+Two+Text:ital,wght@0,400;0,500;1,400;1,500&display=swap" rel="stylesheet" />
+    <script>
+      // apply the saved theme before first paint
+      try { if (localStorage.getItem('euclid.theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (e) {}
+    </script>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 5 L28 26 H4 Z" /><circle cx="16" cy="5" r="2" /><circle cx="28" cy="26" r="2" /><circle cx="4" cy="26" r="2" /></svg>
-        <div>
-          <div class="brand-name">EUCLID</div>
-          <div class="brand-sub">Giải tam giác chính xác</div>
-        </div>
-      </div>
-      <div class="topbar-note">Tính bằng công thức · Kiểm tra độc lập</div>
-    </header>
-
-    <main class="layout">
-      <!-- ============ INPUT PANEL ============ -->
-      <aside class="panel" aria-label="Nhập dữ kiện">
-        <section class="block">
-          <h2 class="block-title">Loại tam giác</h2>
-          <div class="seg seg-4" role="radiogroup" aria-label="Loại tam giác" id="typeSeg">
-            <button type="button" data-type="any" class="active" role="radio" aria-checked="true">Bất kỳ</button>
-            <button type="button" data-type="right" role="radio" aria-checked="false">Vuông</button>
-            <button type="button" data-type="isosceles" role="radio" aria-checked="false">Cân</button>
-            <button type="button" data-type="equilateral" role="radio" aria-checked="false">Đều</button>
-          </div>
-          <div class="vertex-row" id="vertexRow" hidden>
-            <span class="vertex-label" id="vertexLabel">Vuông tại đỉnh</span>
-            <div class="seg seg-3" role="radiogroup" aria-labelledby="vertexLabel" id="vertexSeg">
-              <button type="button" data-vertex="A" role="radio" aria-checked="false">A</button>
-              <button type="button" data-vertex="B" role="radio" aria-checked="false">B</button>
-              <button type="button" data-vertex="C" class="active" role="radio" aria-checked="true">C</button>
-            </div>
-          </div>
-          <p class="hint" id="typeHint">Không giả định thêm điều gì ngoài dữ kiện bạn nhập.</p>
-        </section>
-
-        <section class="block">
-          <h2 class="block-title">Dữ kiện</h2>
-          <form id="form" novalidate autocomplete="off">
-            <div class="field-group-label">Cạnh</div>
-            <div class="fields">
-              <label class="field"><span>a</span><input id="in-a" inputmode="decimal" placeholder="—" aria-label="Cạnh a" /></label>
-              <label class="field"><span>b</span><input id="in-b" inputmode="decimal" placeholder="—" aria-label="Cạnh b" /></label>
-              <label class="field"><span>c</span><input id="in-c" inputmode="decimal" placeholder="—" aria-label="Cạnh c" /></label>
-            </div>
-            <div class="field-group-label">Góc <em>(độ, hoặc dạng 36°52′)</em></div>
-            <div class="fields">
-              <label class="field"><span>A</span><input id="in-A" inputmode="decimal" placeholder="—" aria-label="Góc A (độ)" /><i>°</i></label>
-              <label class="field"><span>B</span><input id="in-B" inputmode="decimal" placeholder="—" aria-label="Góc B (độ)" /><i>°</i></label>
-              <label class="field"><span>C</span><input id="in-C" inputmode="decimal" placeholder="—" aria-label="Góc C (độ)" /><i>°</i></label>
-            </div>
-            <div class="mini-diagram" aria-hidden="true">
-              <svg viewBox="-6 -14 232 116">
-                <path d="M70 10 L200 82 L20 82 Z" />
-                <text x="62" y="2" class="v">A</text><text x="-4" y="96" class="v">B</text><text x="204" y="100" class="v">C</text>
-                <text x="142" y="40" class="s">b</text><text x="26" y="44" class="s">c</text><text x="104" y="104" class="s">a</text>
-              </svg>
-              <span>Cạnh a đối diện góc A, b đối diện B, c đối diện C.</span>
-            </div>
-            <div class="form-error" id="formError" role="alert" hidden></div>
-            <div class="actions">
-              <button type="submit" class="btn btn-primary" id="btnSolve">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-                Tính toán
-              </button>
-              <button type="button" class="btn btn-ghost" id="btnReset">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5" /></svg>
-                Đặt lại
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <section class="block">
-          <div class="row-between">
-            <h2 class="block-title">Độ chính xác hiển thị</h2>
-            <div class="stepper">
+    <header class="topbar" id="topbar">
+      <button type="button" class="bar-btn" id="btnSidebar" aria-expanded="false" aria-controls="sidebar" aria-label="Mở bảng nhập dữ kiện" title="Mở bảng nhập dữ kiện">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" /></svg><span class="bar-btn-text">Nhập dữ kiện</span>
+      </button>
+      <h1 class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" /><path d="M12.5 8 L25 23 H7.5 Z" /></svg>
+        Euclid Studio
+      </h1>
+      <div class="pop-wrap">
+        <button type="button" class="bar-btn" id="btnSettings" aria-expanded="false" aria-controls="settingsPop" title="Cài đặt" aria-label="Cài đặt"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg></button>
+        <div class="popover settings" id="settingsPop" role="dialog" aria-label="Cài đặt" hidden>
+          <div class="set-row">
+            <span class="set-title" id="precLabel">Số chữ số thập phân</span>
+            <div class="stepper" role="group" aria-labelledby="precLabel">
               <button type="button" id="precDown" aria-label="Giảm số chữ số thập phân">−</button>
               <output id="precOut" aria-live="polite">4</output>
               <button type="button" id="precUp" aria-label="Tăng số chữ số thập phân">+</button>
             </div>
           </div>
-          <p class="hint">Số chữ số sau dấu phẩy (0–10). Máy vẫn tính với độ chính xác đầy đủ.</p>
-        </section>
+          <p class="hint">Chỉ thay đổi cách hiển thị. Dấu ≈ cho biết số đã được làm tròn.</p>
+          <div class="set-row">
+            <span class="set-title" id="themeLabel">Giao diện tối</span>
+            <button type="button" class="switch" id="btnTheme" role="switch" aria-checked="false" aria-labelledby="themeLabel"><span class="switch-knob"></span></button>
+          </div>
+        </div>
+      </div>
+    </header>
 
-        <section class="block">
-          <h2 class="block-title">Bài toán mẫu</h2>
-          <div class="samples" id="samples"></div>
-        </section>
+    <div class="app" id="app">
+      <!-- ============ INPUT ============ -->
+      <div class="scrim" id="scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-labelledby="hInput" inert>
+        <div class="sidebar-head">
+          <h2 id="hInput">Dữ kiện</h2>
+          <button type="button" class="bar-btn" id="btnCloseSidebar" title="Đóng" aria-label="Đóng bảng nhập dữ kiện"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+        </div>
+        <form id="form" novalidate autocomplete="off">
+          <div class="type">
+            <h3 class="form-title">Loại tam giác</h3>
+            <div class="seg" role="radiogroup" aria-label="Loại tam giác" id="typeSeg">
+              <button type="button" data-type="any" class="active" role="radio" aria-checked="true">Bất kỳ</button>
+              <button type="button" data-type="right" role="radio" aria-checked="false">Vuông</button>
+              <button type="button" data-type="isosceles" role="radio" aria-checked="false">Cân</button>
+              <button type="button" data-type="equilateral" role="radio" aria-checked="false">Đều</button>
+            </div>
+            <div class="type-slot">
+              <div class="select-wrap" id="vertexWrap" hidden>
+                <select id="vertexSel" aria-label="Đỉnh đặc biệt">
+                  <option value="A">Vuông tại A</option>
+                  <option value="B">Vuông tại B</option>
+                  <option value="C" selected>Vuông tại C</option>
+                </select>
+              </div>
+              <p class="hint" id="typeHint"></p>
+            </div>
+          </div>
+
+          <!-- one row per pair: each side next to the angle opposite to it -->
+          <div class="pairs">
+            <fieldset>
+              <legend>Cạnh</legend>
+              <label class="field"><span class="fl"><i class="var">a</i> =</span><span class="input-wrap"><input id="in-a" inputmode="decimal" placeholder=" " aria-label="Cạnh a" /></span></label>
+              <label class="field"><span class="fl"><i class="var">b</i> =</span><span class="input-wrap"><input id="in-b" inputmode="decimal" placeholder=" " aria-label="Cạnh b" /></span></label>
+              <label class="field"><span class="fl"><i class="var">c</i> =</span><span class="input-wrap"><input id="in-c" inputmode="decimal" placeholder=" " aria-label="Cạnh c" /></span></label>
+            </fieldset>
+            <fieldset>
+              <legend>Góc đối diện</legend>
+              <label class="field field-angle"><span class="fl"><i class="var">A</i> =</span><span class="input-wrap"><input id="in-A" inputmode="text" placeholder=" " aria-label="Góc A (độ)" /><i class="unit" aria-hidden="true">°</i><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg></span></label>
+              <label class="field field-angle"><span class="fl"><i class="var">B</i> =</span><span class="input-wrap"><input id="in-B" inputmode="text" placeholder=" " aria-label="Góc B (độ)" /><i class="unit" aria-hidden="true">°</i><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg></span></label>
+              <label class="field field-angle"><span class="fl"><i class="var">C</i> =</span><span class="input-wrap"><input id="in-C" inputmode="text" placeholder=" " aria-label="Góc C (độ)" /><i class="unit" aria-hidden="true">°</i><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg></span></label>
+            </fieldset>
+          </div>
+          <p class="hint">Góc tính bằng độ, có thể viết 36,87 hoặc 36°52′.</p>
+
+          <div class="form-error" id="formError" role="alert" hidden></div>
+
+          <div class="actions">
+            <button type="submit" class="btn btn-primary" id="btnSolve">Tính toán</button>
+            <button type="button" class="btn" id="btnReset">Đặt lại dữ kiện</button>
+          </div>
+
+          <details class="disclosure samples" id="samples">
+            <summary><svg viewBox="0 0 24 24" class="chev" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>Bài toán mẫu</summary>
+            <div class="sample-list" id="sampleList"></div>
+          </details>
+          <div class="io">
+            <button type="button" class="btn" id="btnImport" title="Nhập dữ kiện từ tệp .txt, ví dụ tệp đã xuất"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M5 20h14" /></svg>Nhập dữ liệu</button>
+            <button type="button" class="btn" id="btnExport" title="Tải về tệp .txt gồm kết quả và cách tính"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>Xuất dữ liệu</button>
+          </div>
+          <input type="file" id="fileImport" accept=".txt,text/plain" hidden />
+        </form>
       </aside>
 
-      <!-- ============ STAGE ============ -->
-      <section class="stage">
-        <div class="viewer" id="viewer">
-          <div class="viewer-empty" id="viewerEmpty">
-            <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 8 L58 54 H6 Z" /></svg>
-            <p>Nhập dữ kiện hoặc chọn một bài toán mẫu để dựng tam giác.</p>
+      <main class="main" id="main">
+        <header class="headline" aria-live="polite">
+          <div>
+            <h2 class="kind" id="resKind"></h2>
+            <p class="basis" id="resBasis"></p>
           </div>
-          <div class="tb tb-left">
-            <div class="seg seg-2 seg-sm" role="radiogroup" aria-label="Chế độ nhìn" id="modeSeg">
-              <button type="button" data-mode="2d" role="radio" aria-checked="false">2D</button>
-              <button type="button" data-mode="3d" class="active" role="radio" aria-checked="true">3D</button>
+          <div class="seg sol-seg" id="solSeg" role="radiogroup" aria-label="Chọn nghiệm" hidden></div>
+        </header>
+        <div class="workspace">
+          <!-- ============ MODEL ============ -->
+          <section class="model" id="modelPanel" aria-labelledby="hModel">
+            <div class="model-bar" id="modelBar">
+              <h2 class="sr-only" id="hModel">Mô hình hình học</h2>
+              <div class="seg seg-mode" role="radiogroup" aria-label="Chế độ nhìn" id="modeSeg">
+                <button type="button" data-mode="2d" role="radio" aria-checked="false">2D</button>
+                <button type="button" data-mode="3d" class="active" role="radio" aria-checked="true">3D</button>
+              </div>
+              <div class="tools" role="toolbar" aria-label="Công cụ mô hình">
+                <button type="button" id="btnZoomOut" title="Thu nhỏ" aria-label="Thu nhỏ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg></button>
+                <button type="button" id="btnZoomIn" title="Phóng to" aria-label="Phóng to"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg></button>
+                <button type="button" id="btnFit" title="Căn vừa khung hình" aria-label="Căn vừa khung hình"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" /><path d="M12 8.5l4 7H8z" /></svg></button>
+                <button type="button" id="btnFullscreen" title="Toàn màn hình" aria-label="Toàn màn hình"><svg viewBox="0 0 24 24" class="ic-expand" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5" /></svg><svg viewBox="0 0 24 24" class="ic-collapse" aria-hidden="true"><path d="M20 10h-6V4M4 14h6v6M14 10l6.5-6.5M10 14l-6.5 6.5" /></svg></button>
+                <button type="button" id="btnMore" aria-expanded="false" aria-controls="morePop" title="Tùy chọn hiển thị" aria-label="Tùy chọn hiển thị"><svg viewBox="0 0 24 24" class="dots" aria-hidden="true"><circle cx="12" cy="5.5" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="12" cy="18.5" r="1.6" /></svg></button>
+              </div>
+              <div class="popover menu" id="morePop" role="group" aria-label="Tùy chọn hiển thị" hidden>
+                <button type="button" class="menu-item" id="btnAngles" aria-pressed="true"><span>Góc</span><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></button>
+                <button type="button" class="menu-item" id="btnSides" aria-pressed="true"><span>Độ dài cạnh</span><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></button>
+                <button type="button" class="menu-item" id="btnHeights" aria-pressed="false"><span>Đường cao</span><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></button>
+                <button type="button" class="menu-item" id="btnGrid" aria-pressed="true"><span>Lưới tọa độ</span><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></button>
+                <button type="button" class="menu-item menu-action" id="btnResetView">Đặt lại góc nhìn</button>
+              </div>
             </div>
-          </div>
-          <div class="tb tb-right">
-            <button type="button" class="icon-btn" id="btnZoomIn" title="Phóng to" aria-label="Phóng to"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M11 8v6M8 11h6M16 16l4.5 4.5" /></svg></button>
-            <button type="button" class="icon-btn" id="btnZoomOut" title="Thu nhỏ" aria-label="Thu nhỏ"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M8 11h6M16 16l4.5 4.5" /></svg></button>
-            <button type="button" class="icon-btn" id="btnResetView" title="Đặt lại góc nhìn" aria-label="Đặt lại góc nhìn"><svg viewBox="0 0 24 24"><path d="M12 4v3M12 17v3M4 12h3M17 12h3" /><circle cx="12" cy="12" r="4.5" /></svg></button>
-            <button type="button" class="icon-btn" id="btnFullscreen" title="Toàn màn hình" aria-label="Toàn màn hình"><svg viewBox="0 0 24 24" class="ic-expand"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg><svg viewBox="0 0 24 24" class="ic-collapse"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></svg></button>
-          </div>
-          <div class="tb tb-bottom">
-            <button type="button" class="chip-toggle" id="btnHeights" aria-pressed="false"><span class="dot dot-h"></span>Đường cao</button>
-            <button type="button" class="chip-toggle on" id="btnGrid" aria-pressed="true"><span class="dot dot-g"></span>Lưới</button>
-            <span class="grid-note" id="gridNote"></span>
-          </div>
-          <div class="viewer-hint" id="viewerHint">Kéo để xoay · Cuộn/chụm để phóng to · Chuột phải/hai ngón để di chuyển</div>
-        </div>
+            <div class="viewer" id="viewer">
+              <div class="viewer-empty" id="viewerEmpty">
+                <p>Chưa có tam giác nào.</p>
+                <button type="button" class="btn btn-primary" id="btnEmptyInput">Nhập dữ kiện</button>
+              </div>
+              <div class="viewer-hint" id="viewerHint"></div>
+              <div class="grid-note" id="gridNote"></div>
+            </div>
+          </section>
 
-        <div class="results" id="results" aria-live="polite">
-          <div class="results-empty" id="resultsEmpty">Kết quả sẽ hiển thị tại đây.</div>
-          <div class="results-body" id="resultsBody" hidden>
+          <!-- ============ RESULTS ============ -->
+          <section class="results" id="results" aria-labelledby="hResults" aria-live="polite">
             <div class="results-head">
-              <div class="results-title">
-                <div class="case" id="resCase"></div>
-                <div class="kind" id="resKind"></div>
-              </div>
-              <div class="results-actions">
-                <div class="seg seg-sm sol-seg" id="solSeg" role="radiogroup" aria-label="Chọn nghiệm" hidden></div>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnSteps">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6" /></svg>Xem lời giải
-                </button>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnCopy">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></svg>Sao chép
-                </button>
-              </div>
+              <h2 id="hResults">Kết quả</h2>
+              <button type="button" class="text-btn" id="btnCopy" title="Sao chép toàn bộ kết quả"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></svg>Sao chép</button>
             </div>
-            <div class="notice" id="resNotice" hidden></div>
-            <div class="cards">
-              <div class="card"><h3>Cạnh</h3><dl id="resSides"></dl></div>
-              <div class="card"><h3>Góc</h3><dl id="resAngles"></dl></div>
-              <div class="card"><h3>Đường cao</h3><dl id="resHeights"></dl></div>
-              <div class="card card-metrics"><h3>Diện tích &amp; chu vi</h3><dl id="resMetrics"></dl></div>
+            <p class="results-empty" id="resultsEmpty"></p>
+            <div class="results-body" id="resultsBody" hidden>
+              <div class="notice" id="resNotice" hidden></div>
+              <div class="values">
+                <div class="res-group">
+                  <h3>Cạnh</h3>
+                  <div id="resSides"></div>
+                </div>
+                <div class="res-group">
+                  <h3>Góc</h3>
+                  <div id="resAngles"></div>
+                </div>
+                <dl class="metrics">
+                  <div><dt>Diện tích</dt><dd id="resArea"></dd></div>
+                  <div><dt>Chu vi</dt><dd id="resPerim"></dd></div>
+                </dl>
+                <details class="disclosure heights-box" id="heightsBox">
+                  <summary><svg viewBox="0 0 24 24" class="chev" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>Đường cao</summary>
+                  <div class="heights" id="resHeights"></div>
+                </details>
+              </div>
+              <p class="verify" id="resVerify"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg><span></span></p>
             </div>
-            <div class="verify" id="resVerify"></div>
-          </div>
+          </section>
         </div>
-      </section>
-    </main>
 
-    <dialog class="dialog" id="stepsDialog" aria-labelledby="stepsTitle">
-      <div class="dialog-head">
-        <h2 id="stepsTitle">Lời giải từng bước</h2>
-        <button type="button" class="icon-btn" id="btnCloseSteps" aria-label="Đóng"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
-      </div>
-      <div class="dialog-body" id="stepsBody"></div>
-    </dialog>
+        <!-- ============ STEPS ============ -->
+        <details class="steps-panel" id="stepsPanel">
+          <summary><svg viewBox="0 0 24 24" class="chev" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg><h2>Cách tính kết quả</h2><span class="steps-sol" id="stepsSol"></span><span class="steps-count" id="stepsCount"></span></summary>
+          <div class="steps-inner">
+            <div class="steps-tools">
+              <button type="button" class="btn" id="btnFormulas" aria-pressed="false">Hiện công thức chi tiết</button>
+              <button type="button" class="text-btn" id="btnCopySteps" title="Sao chép cách tính đang xem"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></svg>Sao chép</button>
+            </div>
+            <ol class="steps" id="stepsBody"></ol>
+          </div>
+        </details>
+      </main>
+    </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/src/main.js"></script>

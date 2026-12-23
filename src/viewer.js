@@ -1,33 +1,45 @@
 // Three.js viewer: a flat triangle lying on the ground plane (XZ), true proportions.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { placeLabels } from './labels.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 
 const WORLD = 10; // longest side is drawn this long (uniform scale: shape is unchanged)
-const COLORS = {
-  bg: 0x05080f,
-  edge: 0x5ea2ff,
-  glow: 0x2f7bff,
-  face: 0x2f7bff,
-  arc: 0x9cc3ff,
-  height: 0x2dd4bf,
-  grid: 0x1d2a44,
-  gridMajor: 0x2b3d61,
-};
-const toWorld = (p, y = 0) => new THREE.Vector3(p.x, y, -p.y);
+/** The figure's colours live in style.css (--fig-*), next to the rest of the palette. */
+function readColors() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name) => css.getPropertyValue(`--${name}`).trim();
+  return {
+    bg: v('canvas'), edge: v('fig-edge'), angle: v('fig-angle'), sector: Number(v('fig-angle-fill')),
+    face: [v('fig-face-far'), v('fig-face-near')], // the plate's top
+    wall: [v('fig-wall-lit'), v('fig-wall-shade')], // the plate's sides
+    height: v('fig-height'), grid: v('fig-grid'), gridMajor: v('fig-grid-major'), axis: v('fig-axis'),
+    dot: v('fig-dot'), shadow: v('fig-shadow'), shadowOpacity: Number(v('fig-shadow-alpha')),
+  };
+}
+const PLATE = 0.6; // thickness of the plate below the plane of the triangle
+// orientation gizmo: x right, y into the drawing plane, z up (right-handed, math convention)
+const AXES = [
+  { name: 'x', dir: [1, 0, 0] },
+  { name: 'y', dir: [0, 0, -1] },
+  { name: 'z', dir: [0, 1, 0] },
+];
+const GIZMO = { size: 84, margin: 10, minWidth: 560 };
+const ARC_SEGMENTS = 72;
+const toWorld = (p, y = 0, out = new THREE.Vector3()) => out.set(p.x, y, -p.y);
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 /** Plane coordinates (normalized, centered) for a triangle given its sides and angles. */
+// Side b (CA) is the horizontal base with B above it, as in the usual textbook drawing.
 export function layoutTriangle(sides, angles) {
-  const [a, , c] = sides;
-  const B = (angles[1] * Math.PI) / 180;
+  const [a, b] = sides;
+  const C = (angles[2] * Math.PI) / 180;
   const raw = [
-    { x: c * Math.cos(B), y: c * Math.sin(B) }, // A
-    { x: 0, y: 0 }, // B
-    { x: a, y: 0 }, // C
+    { x: b, y: 0 }, // A
+    { x: a * Math.cos(C), y: a * Math.sin(C) }, // B
+    { x: 0, y: 0 }, // C
   ];
   const k = WORLD / Math.max(...sides);
   const xs = raw.map((p) => p.x * k);
@@ -37,13 +49,21 @@ export function layoutTriangle(sides, angles) {
   return { pts: raw.map((p, i) => new THREE.Vector2(xs[i] - cx, ys[i] - cy)), scale: k };
 }
 
+/** Foot of the altitude from P to line QR (may lie outside the segment). */
+function altitudeFoot(P, Q, R) {
+  const d = R.clone().sub(Q);
+  return Q.clone().addScaledVector(d, P.clone().sub(Q).dot(d) / d.lengthSq());
+}
+
 function niceStep(x) {
   const p = 10 ** Math.floor(Math.log10(x));
   const m = x / p;
   return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
 }
 
-export function createViewer(container, { onGridStep } = {}) {
+export function createViewer(container, { onGridStep, insets } = {}) {
+  let colors = readColors();
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let renderer;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
@@ -51,20 +71,16 @@ export function createViewer(container, { onGridStep } = {}) {
     return null;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setClearColor(COLORS.bg, 1);
+  renderer.setClearColor(colors.bg, 1);
   container.appendChild(renderer.domElement);
 
-  const labelRenderer = new CSS2DRenderer();
-  labelRenderer.domElement.className = 'label-layer';
-  container.appendChild(labelRenderer.domElement);
+  const labelLayer = document.createElement('div');
+  labelLayer.className = 'label-layer';
+  container.appendChild(labelLayer);
 
   const scene = new THREE.Scene();
-  scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.2);
-  sun.position.set(6, 14, 8);
-  scene.add(sun);
 
-  const persp = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
+  const persp = new THREE.PerspectiveCamera(24, 1, 0.1, 500); // narrow lens: right angles still look right in 3D
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
   ortho.up.set(0, 0, -1); // top-down view: plane "up" (−Z) is screen up. Must be set before OrbitControls.
   let mode = '3d';
@@ -87,84 +103,278 @@ export function createViewer(container, { onGridStep } = {}) {
     return l;
   };
   const setLine = (line, points) => {
+    // The renderer keeps the segment count a Line2 geometry was first drawn with, so a line that
+    // needs a different number of points gets a fresh geometry (else the extra segments are dropped).
+    if (line.geometry.attributes.instanceStart?.count !== points.length - 1) {
+      line.geometry.dispose();
+      line.geometry = new LineGeometry();
+    }
     line.geometry.setPositions(points.flatMap((p) => [p.x, p.y, p.z]));
     if (line.material.dashed) line.computeLineDistances();
   };
 
   const faceGeo = new THREE.BufferGeometry();
   faceGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
-  faceGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
-  const face = new THREE.Mesh(
-    faceGeo,
-    new THREE.MeshStandardMaterial({
-      color: COLORS.face, transparent: true, opacity: 0.16, side: THREE.DoubleSide,
-      depthWrite: false, roughness: 0.6, metalness: 0.1, emissive: COLORS.face, emissiveIntensity: 0.12,
-    }),
-  );
+  const flat = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
+  faceGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9), 3));
+  const face = new THREE.Mesh(faceGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
   root.add(face);
 
-  const glow = mkLine(lineMat(COLORS.glow, 9, { opacity: 0.16, depthWrite: false }));
-  const edges = mkLine(lineMat(COLORS.edge, 2.6));
-  const arcs = [0, 1, 2].map(() => mkLine(lineMat(COLORS.arc, 1.6, { opacity: 0.95 })));
+  // the plate's three side walls and its shadow on the grid (3D only: from above there is nothing to see)
+  const solid = new THREE.Group();
+  root.add(solid);
+  const wallGeo = new THREE.BufferGeometry();
+  wallGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(54), 3));
+  wallGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(54), 3));
+  const walls = new THREE.Mesh(wallGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  walls.frustumCulled = false;
+  solid.add(walls);
+  const SHADOW = { px: 256, world: WORLD * 1.7 };
+  const shadowCanvas = Object.assign(document.createElement('canvas'), { width: SHADOW.px, height: SHADOW.px });
+  const shadowCtx = shadowCanvas.getContext('2d');
+  const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(SHADOW.world, SHADOW.world),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, color: colors.shadow, opacity: colors.shadowOpacity }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.set(0.1, -PLATE + 0.002, 0.38); // light from the upper left, behind
+  shadow.renderOrder = -1;
+  solid.add(shadow);
+  /** Blurred triangle, painted white and tinted by the material. The blur is a canvas shadow cast by a shape drawn off the canvas (works in every browser). */
+  function paintShadow(pts) {
+    const k = SHADOW.px / SHADOW.world;
+    const c = SHADOW.px / 2;
+    const away = SHADOW.px * 4;
+    shadowCtx.clearRect(0, 0, SHADOW.px, SHADOW.px);
+    shadowCtx.shadowOffsetX = away;
+    for (const [blur, alpha] of [[26, 0.55], [9, 0.45]]) {
+      shadowCtx.shadowBlur = blur;
+      shadowCtx.shadowColor = `rgba(255, 255, 255, ${alpha})`;
+      shadowCtx.beginPath();
+      pts.forEach((p) => shadowCtx.lineTo(c + p.x * k - away, c - p.y * k));
+      shadowCtx.closePath();
+      shadowCtx.fill();
+    }
+    shadowTex.needsUpdate = true;
+  }
+  const paint = (attr, i, hex) => {
+    const c = new THREE.Color(hex);
+    attr.setXYZ(i, c.r, c.g, c.b);
+  };
+  function buildPlate(pts) {
+    const ys = pts.map((p) => p.y);
+    const [y0, y1] = [Math.min(...ys), Math.max(...ys)];
+    const far = new THREE.Color(colors.face[0]);
+    const near = new THREE.Color(colors.face[1]);
+    const fc = faceGeo.attributes.color;
+    pts.forEach((p, i) => paint(fc, i, near.clone().lerp(far, (p.y - y0) / (y1 - y0 || 1))));
+    fc.needsUpdate = true;
+    const wp = wallGeo.attributes.position;
+    const wc = wallGeo.attributes.color;
+    const lit = new THREE.Color(colors.wall[0]);
+    const dark = new THREE.Color(colors.wall[1]);
+    for (let i = 0; i < 3; i++) {
+      const P = pts[i];
+      const Q = pts[(i + 1) % 3];
+      const n = new THREE.Vector2(Q.y - P.y, P.x - Q.x).normalize(); // outward or inward: the shade only needs its axis
+      const shade = dark.clone().lerp(lit, Math.abs(n.x) * 0.75);
+      [[P, 0], [Q, 0], [Q, -PLATE], [P, 0], [Q, -PLATE], [P, -PLATE]].forEach(([p, y], k) => {
+        wp.setXYZ(i * 6 + k, p.x, y, -p.y);
+        paint(wc, i * 6 + k, shade);
+      });
+    }
+    wp.needsUpdate = true;
+    wc.needsUpdate = true;
+    paintShadow(pts);
+  }
+
+  // filled angle sectors: a fan from the vertex through the points of its arc
+  const sectors = [0, 1, 2].map(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((ARC_SEGMENTS + 2) * 3), 3));
+    g.setIndex(Array.from({ length: ARC_SEGMENTS }, (_, k) => [0, k + 1, k + 2]).flat());
+    const m = new THREE.Mesh(g, flat(colors.angle, colors.sector));
+    m.frustumCulled = false;
+    m.renderOrder = 1;
+    root.add(m);
+    return m;
+  });
+  const arcs = [0, 1, 2].map(() => mkLine(lineMat(colors.angle, 1.5)));
+  const edges = [0, 1, 2].map(() => mkLine(lineMat(colors.edge, 2.6)));
   const heightGroup = new THREE.Group();
   root.add(heightGroup);
-  const hMat = lineMat(COLORS.height, 1.6, { dashed: true, dashSize: 0.28, gapSize: 0.18, opacity: 0.95 });
-  const hExtMat = lineMat(COLORS.height, 1.2, { dashed: true, dashSize: 0.12, gapSize: 0.16, opacity: 0.5 });
-  const hMarkMat = lineMat(COLORS.height, 1.3, { opacity: 0.9 });
   const heights = [0, 1, 2].map(() => {
-    const main = new Line2(new LineGeometry(), hMat);
-    const ext = new Line2(new LineGeometry(), hExtMat);
-    const mark = new Line2(new LineGeometry(), hMarkMat);
+    const main = new Line2(new LineGeometry(), lineMat(colors.height, 1.5, { dashed: true, dashSize: 0.24, gapSize: 0.15 }));
+    const ext = new Line2(new LineGeometry(), lineMat(colors.height, 1.3, { dashed: true, dashSize: 0.1, gapSize: 0.14, opacity: 0.6 }));
+    const mark = new Line2(new LineGeometry(), lineMat(colors.height, 1.3));
     [main, ext, mark].forEach((l) => { l.geometry.setPositions([0, 0, 0, 0, 0, 0]); heightGroup.add(l); });
     return { main, ext, mark };
   });
 
-  const dotGeo = new THREE.SphereGeometry(0.13, 20, 14);
-  const dotMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: COLORS.edge, emissiveIntensity: 0.6, roughness: 0.3 });
+  const dotGeo = new THREE.SphereGeometry(1, 20, 14);
+  const dotMat = new THREE.MeshBasicMaterial({ color: colors.edge, depthTest: false });
+  const coreMat = new THREE.MeshBasicMaterial({ color: colors.dot, depthTest: false });
+  // a ring: blue disc with a light core
   const dots = [0, 1, 2].map(() => {
     const m = new THREE.Mesh(dotGeo, dotMat);
+    const core = new THREE.Mesh(dotGeo, coreMat);
+    core.scale.setScalar(0.52);
+    core.renderOrder = 5;
+    m.renderOrder = 4;
+    m.add(core);
     root.add(m);
     return m;
   });
 
-  const mkLabel = (cls) => {
+  // Labels are HTML, positioned in screen pixels by placeLabels() so they never sit on the lines they name.
+  const mkLabel = (kind) => {
     const el = document.createElement('div');
-    el.className = `lbl ${cls}`;
-    const o = new CSS2DObject(el);
-    root.add(o);
-    return o;
+    el.className = `lbl lbl-${kind}`;
+    labelLayer.appendChild(el);
+    return { el, w: 0, h: 0 };
   };
-  const vLabels = ['A', 'B', 'C'].map((n) => {
-    const l = mkLabel('lbl-vertex');
-    l.element.textContent = n;
-    return l;
+  const labels = {
+    vertex: ['A', 'B', 'C'].map((n) => {
+      const l = mkLabel('vertex');
+      l.el.textContent = n;
+      return l;
+    }),
+    side: [0, 1, 2].map(() => mkLabel('side')),
+    angle: [0, 1, 2].map(() => mkLabel('angle')),
+    height: [0, 1, 2].map(() => mkLabel('height')),
+  };
+  const allLabels = Object.values(labels).flat();
+  /** Read label sizes (after a change of text, font or visibility; never during animation). */
+  function measureLabels() {
+    const shown = allLabels.map((l) => l.el.style.display);
+    allLabels.forEach((l) => (l.el.style.display = ''));
+    allLabels.forEach((l) => {
+      l.w = l.el.offsetWidth;
+      l.h = l.el.offsetHeight;
+    });
+    allLabels.forEach((l, i) => (l.el.style.display = shown[i]));
+  }
+  /** Vertex dots keep the same size on screen at any zoom. */
+  function scaleDots() {
+    const { w, h } = size();
+    const r = w < 600 ? 5 : 6.5;
+    dots.forEach((d) => {
+      const unitsPerPx = mode === '2d'
+        ? (ortho.top - ortho.bottom) / ortho.zoom / h
+        : (2 * d.position.distanceTo(camera.position) * Math.tan((persp.fov * Math.PI) / 360)) / persp.view.fullHeight;
+      d.scale.setScalar(r * unitsPerPx);
+    });
+  }
+  const projected = new THREE.Vector3();
+  function layoutLabels() {
+    const show = { vertex: state.has, side: state.has && state.showSides, angle: state.has && state.showAngles, height: state.has && state.showHeights };
+    allLabels.forEach((l) => (l.el.style.display = 'none'));
+    if (!state.has || !state.geo) return;
+    const { w, h } = size();
+    const px = (p) => {
+      toWorld(p, 0, projected).project(camera);
+      return { x: ((projected.x + 1) / 2) * w, y: ((1 - projected.y) / 2) * h };
+    };
+    const { top, bottom } = insets?.() ?? { top: 0, bottom: 0 };
+    const placed = placeLabels({
+      points: state.geo.pts.map(px),
+      arcs: state.geo.arcMid.map(px),
+      feet: state.geo.feet.map(px),
+      labels,
+      show,
+      // keep labels off the toolbar while the figure is framed; a user-chosen view may go anywhere
+      bounds: { left: 6, right: w - 6, top: state.userMoved ? 6 : top, bottom: h - (state.userMoved ? 6 : bottom) },
+    });
+    for (const { label, x, y } of placed) {
+      label.el.style.display = '';
+      label.el.style.transform = `translate(${(x - label.w / 2).toFixed(1)}px, ${(y - label.h / 2).toFixed(1)}px)`;
+    }
+  }
+
+  // ---------- Axes gizmo (bottom-left corner, follows the camera's orientation) ----------
+  const gScene = new THREE.Scene();
+  const gCam = new THREE.OrthographicCamera(-1.2, 1.2, 1.2, -1.2, 0.1, 10);
+  const gLabels = document.createElement('div');
+  gLabels.className = 'gizmo';
+  container.appendChild(gLabels);
+  const yUp = new THREE.Vector3(0, 1, 0);
+  const axisMat = new THREE.MeshBasicMaterial({ color: colors.axis });
+  const gAxes = AXES.map((ax) => {
+    const dir = new THREE.Vector3(...ax.dir);
+    const mat = axisMat;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.78, 10), mat);
+    shaft.position.copy(dir).multiplyScalar(0.39);
+    shaft.quaternion.setFromUnitVectors(yUp, dir);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 14), mat);
+    head.position.copy(dir).multiplyScalar(0.93);
+    head.quaternion.setFromUnitVectors(yUp, dir);
+    gScene.add(shaft, head);
+    const el = document.createElement('span');
+    el.textContent = ax.name;
+    gLabels.appendChild(el);
+    return { dir, el };
   });
-  const sLabels = [0, 1, 2].map(() => mkLabel('lbl-side'));
-  const aLabels = [0, 1, 2].map(() => mkLabel('lbl-angle'));
-  const hLabels = [0, 1, 2].map(() => {
-    const l = mkLabel('lbl-height');
-    l.removeFromParent();
-    heightGroup.add(l);
-    return l;
-  });
+  const gOrigin = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), axisMat);
+  gScene.add(gOrigin);
+  function gizmoVisible() {
+    return state.has && size().w >= GIZMO.minWidth;
+  }
+  function renderGizmo() {
+    const on = gizmoVisible();
+    gLabels.hidden = !on;
+    if (!on) return;
+    const { w, h } = size();
+    const { size: gs, margin } = GIZMO;
+    gCam.quaternion.copy(camera.quaternion);
+    gCam.position.set(0, 0, 4).applyQuaternion(camera.quaternion);
+    gCam.updateMatrixWorld();
+    renderer.autoClear = false;
+    renderer.setScissorTest(true);
+    renderer.setScissor(margin, margin, gs, gs);
+    renderer.setViewport(margin, margin, gs, gs);
+    renderer.clearDepth();
+    renderer.render(gScene, gCam);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, w, h);
+    renderer.autoClear = true;
+    const o = new THREE.Vector3().project(gCam);
+    const tips = gAxes.map(({ dir }) => dir.clone().multiplyScalar(1.24).project(gCam));
+    const reach = tips.map((p) => Math.hypot(p.x - o.x, p.y - o.y));
+    gAxes.forEach(({ el }, i) => {
+      const p = tips[i];
+      el.style.left = `${margin + ((p.x + 1) / 2) * gs}px`;
+      el.style.bottom = `${margin + ((p.y + 1) / 2) * gs}px`;
+      // an axis pointing towards the viewer is too short to carry a letter
+      el.style.opacity = reach[i] < 0.5 * Math.max(...reach) ? '0' : '1';
+    });
+  }
 
   // Grid (custom so its cell size is a "nice" number of real units).
   let grid = null;
+  let gridStep = 1;
+  /** In 3D the grid is the ground under the plate; seen from above (2D) it is in the plane of the triangle. */
+  function placeGround() {
+    if (grid) grid.position.y = mode === '3d' ? -PLATE : -0.02;
+    solid.visible = mode === '3d';
+  }
   function buildGrid(stepWorld) {
+    gridStep = stepWorld;
     if (grid) {
       grid.geometry.dispose();
+      grid.material.dispose();
       scene.remove(grid);
     }
-    const extent = WORLD * 2.2;
+    const extent = WORLD * 1.4;
     const n = Math.ceil(extent / stepWorld);
     const pos = [];
     const col = [];
-    const bg = new THREE.Color(COLORS.bg);
+    const bg = new THREE.Color(colors.bg);
     const push = (x1, z1, x2, z2, major) => {
-      const c = new THREE.Color(major ? COLORS.gridMajor : COLORS.grid);
+      const c = new THREE.Color(major ? colors.gridMajor : colors.grid);
       for (const [x, z] of [[x1, z1], [x2, z2]]) {
-        pos.push(x, -0.002, z);
-        const f = Math.min(1, Math.hypot(x, z) / (extent * 1.05)) ** 1.6;
+        pos.push(x, 0, z);
+        const f = THREE.MathUtils.smoothstep(Math.hypot(x, z), WORLD * 0.45, WORLD * 1.35);
         const cc = c.clone().lerp(bg, f);
         col.push(cc.r, cc.g, cc.b);
       }
@@ -183,6 +393,8 @@ export function createViewer(container, { onGridStep } = {}) {
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     grid = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
     grid.visible = state.showGrid;
+    grid.renderOrder = -2;
+    placeGround();
     scene.add(grid);
   }
 
@@ -190,6 +402,9 @@ export function createViewer(container, { onGridStep } = {}) {
   const state = {
     showGrid: true,
     showHeights: false,
+    showAngles: true,
+    showSides: true,
+    geo: null, // what the labels need: vertices, arc midpoints, altitude feet (plane points)
     pts: null, // current plane points (Vector2 ×3)
     data: null, // { sides, angles, heights }
     anim: null,
@@ -212,7 +427,7 @@ export function createViewer(container, { onGridStep } = {}) {
     let d = Math.atan2(w.y, w.x) - a0;
     while (d > Math.PI) d -= 2 * Math.PI;
     while (d < -Math.PI) d += 2 * Math.PI;
-    const n = Math.max(8, Math.ceil(Math.abs(d) * 24));
+    const n = ARC_SEGMENTS; // fixed count: no geometry swap while the triangle animates
     const out = [];
     for (let i = 0; i <= n; i++) {
       const t = a0 + (d * i) / n;
@@ -222,15 +437,13 @@ export function createViewer(container, { onGridStep } = {}) {
   }
 
   function applyGeometry(pts, angles) {
-    const [A, B, C] = pts;
-    const centroid = A.clone().add(B).add(C).divideScalar(3);
+    const geo = { pts, arcMid: [], feet: [] };
     const W = pts.map((p) => toWorld(p, 0.004));
     const fp = faceGeo.attributes.position;
     W.forEach((v, i) => fp.setXYZ(i, v.x, v.y, v.z));
     fp.needsUpdate = true;
     faceGeo.computeBoundingSphere();
-    setLine(edges, [...W, W[0]]);
-    setLine(glow, [...W, W[0]]);
+    buildPlate(pts);
     W.forEach((v, i) => dots[i].position.copy(v));
 
     for (let i = 0; i < 3; i++) {
@@ -240,25 +453,16 @@ export function createViewer(container, { onGridStep } = {}) {
       const lenMin = Math.min(P.distanceTo(Q), P.distanceTo(R));
       const r = Math.min(0.24 * lenMin, 1.5);
       const ap = arcPoints(P, Q, R, angles[i], r);
-      setLine(arcs[i], ap.map((p) => toWorld(p, 0.006)));
-      // angle label along the bisector
-      const bis = Q.clone().sub(P).normalize().add(R.clone().sub(P).normalize());
-      if (bis.lengthSq() < 1e-12) bis.set(-(Q.y - P.y), Q.x - P.x);
-      bis.normalize();
-      // keep the label well inside the triangle: cap by the bisector's length to the opposite side
-      const y = P.distanceTo(Q);
-      const z = P.distanceTo(R);
-      const bisLen = (2 * y * z * Math.cos((angles[i] * Math.PI) / 360)) / (y + z);
-      aLabels[i].position.copy(toWorld(P.clone().addScaledVector(bis, Math.min(r + 0.75, Math.max(0.5 * bisLen, r * 1.1)))));
-      // vertex label outward
-      const out = P.clone().sub(centroid).normalize();
-      vLabels[i].position.copy(toWorld(P.clone().addScaledVector(out, 0.7)));
-      // side label (side i is opposite vertex i: between Q and R)
-      const mid = Q.clone().add(R).multiplyScalar(0.5);
+      const aw = ap.map((p) => toWorld(p, 0.006));
+      setLine(arcs[i], aw);
+      const sp = sectors[i].geometry.attributes.position;
+      [toWorld(P, 0.005), ...aw].forEach((p, k) => sp.setXYZ(k, p.x, p.y, p.z));
+      sp.needsUpdate = true;
+      sectors[i].geometry.setDrawRange(0, (ap.length - 1) * 3);
+      geo.arcMid.push(ap[Math.floor(ap.length / 2)]);
+      // side i is opposite vertex i: between Q and R
+      setLine(edges[i], [W[(i + 1) % 3], W[(i + 2) % 3]]);
       const dir = R.clone().sub(Q);
-      const nrm = new THREE.Vector2(-dir.y, dir.x).normalize();
-      if (nrm.dot(mid.clone().sub(centroid)) < 0) nrm.negate();
-      sLabels[i].position.copy(toWorld(mid.clone().addScaledVector(nrm, 0.6)));
 
       // altitude from P to line QR
       const t = P.clone().sub(Q).dot(dir) / dir.lengthSq();
@@ -278,32 +482,58 @@ export function createViewer(container, { onGridStep } = {}) {
         toWorld(F.clone().addScaledVector(ud, m).addScaledVector(up, m), 0.01),
         toWorld(F.clone().addScaledVector(up, m), 0.01),
       ]);
-      hLabels[i].position.copy(toWorld(P.clone().lerp(F, 0.6).addScaledVector(ud, 0.38)));
+      geo.feet.push(F);
     }
+    state.geo = geo;
   }
 
+  /** Label "<i>name</i> = value": "≈" when the shown value is rounded. fmt(x) → { text, approx }. */
+  const setMathLabel = (el, name, x, fmt, unit = '') => {
+    const p = fmt(x);
+    const v = document.createElement('i');
+    v.textContent = name;
+    el.replaceChildren(v, ` ${p.approx ? '≈' : '='} ${p.text}${unit}`);
+  };
   function updateLabels(fmt) {
     if (!state.data) return;
-    const { sides, angles, heights: hs } = state.data;
+    const { sides, angles } = state.data;
     for (let i = 0; i < 3; i++) {
-      sLabels[i].element.textContent = `${'abc'[i]} = ${fmt(sides[i])}`;
-      aLabels[i].element.textContent = `${fmt(angles[i])}°`;
-      hLabels[i].element.innerHTML = `h<sub>${'abc'[i]}</sub>`;
-      hLabels[i].element.title = `h${'abc'[i]} = ${fmt(hs[i])}`;
+      setMathLabel(labels.side[i].el, 'abc'[i], sides[i], fmt);
+      setMathLabel(labels.angle[i].el, 'ABC'[i], angles[i], fmt, '°');
+      labels.height[i].el.innerHTML = `<i>h</i><sub><i>${'abc'[i]}</i></sub>`;
     }
+    measureLabels();
     requestRender();
   }
 
   // ---------- Camera ----------
-  const LABEL_MARGIN = 1.3; // world units kept around the triangle for vertex/side labels
-  const PAD = { x: 24, y: 64 }; // screen pixels kept free for the overlay toolbars
-  /** Half extents of the triangle's bounding box (points are centered on it). */
-  function extents() {
-    const pts = state.target || state.pts;
-    if (!pts) return { hw: WORLD / 2, hh: WORLD / 3 };
-    return { hw: Math.max(...pts.map((p) => Math.abs(p.x))), hh: Math.max(...pts.map((p) => Math.abs(p.y))) };
+  /** Screen pixels kept free on each side of the triangle: toolbars plus room for the labels outside it. */
+  function pads() {
+    const r = insets?.() ?? { top: 0, bottom: 0 };
+    const v = labels.vertex[0].h + 14;
+    const s = state.showSides ? Math.max(...labels.side.map((l) => l.w)) + 18 : 0;
+    const { w, h } = size();
+    const air = w >= GIZMO.minWidth ? { x: w * 0.1, y: 0 } : { x: 0, y: 0 };
+    // the axes sit in the bottom left corner: keep the figure above them
+    const low = w >= GIZMO.minWidth ? Math.max(r.bottom + v, GIZMO.size + GIZMO.margin + v) : r.bottom + v;
+    return { top: r.top + v + air.y, bottom: low, x: Math.max(air.x, Math.min(Math.max(s, labels.vertex[0].w + 20), w * 0.18)) };
   }
-  const viewDir = new THREE.Vector3(0.28, 1, 0.95).normalize();
+  /** Shift the perspective camera's principal point to the middle of the free area. */
+  function applyViewOffset(cam, w, h) {
+    const { top, bottom } = pads();
+    const d = Math.round(bottom - top);
+    const full = h + Math.abs(d);
+    cam.aspect = w / full;
+    cam.setViewOffset(w, full, 0, d > 0 ? d : 0, w, h);
+    cam.updateProjectionMatrix();
+  }
+  /** Points to frame: the triangle (centered on its bounding box) and the feet of its visible altitudes, or a default area when there is none. */
+  function framePoints() {
+    const pts = state.target || state.pts;
+    if (pts) return state.showHeights ? [...pts, ...pts.map((P, i) => altitudeFoot(P, pts[(i + 1) % 3], pts[(i + 2) % 3]))] : pts;
+    return [new THREE.Vector2(WORLD / 2, WORLD / 3), new THREE.Vector2(-WORLD / 2, -WORLD / 3)];
+  }
+  const viewDir = new THREE.Vector3(0, 2.2, 1).normalize(); // from the front, ~66° above the plane: the plate shows its thickness, the shape stays close to true
 
   function size() {
     return { w: Math.max(1, container.clientWidth), h: Math.max(1, container.clientHeight) };
@@ -311,36 +541,40 @@ export function createViewer(container, { onGridStep } = {}) {
 
   function updateOrthoFrustum() {
     const { w, h } = size();
-    const { hw, hh } = extents();
-    // world units per pixel so the labelled bounding box fits inside the free area
-    const k = Math.max((2 * (hw + LABEL_MARGIN)) / Math.max(w - 2 * PAD.x, 80), (2 * (hh + LABEL_MARGIN)) / Math.max(h - 2 * PAD.y, 80));
+    const pts = framePoints();
+    const { top, bottom, x } = pads();
+    // world units per pixel so the triangle fits inside the free area
+    const k = Math.max(
+      (2 * Math.max(...pts.map((p) => Math.abs(p.x)))) / Math.max(w - 2 * x, 80),
+      (2 * Math.max(...pts.map((p) => Math.abs(p.y)))) / Math.max(h - top - bottom, 80),
+    );
+    const yc = (h + top - bottom) / 2; // screen y (from the top) of the free area's centre
     ortho.left = (-k * w) / 2;
     ortho.right = (k * w) / 2;
-    ortho.top = (k * h) / 2;
-    ortho.bottom = (-k * h) / 2;
+    ortho.top = k * yc;
+    ortho.bottom = -k * (h - yc);
     ortho.updateProjectionMatrix();
   }
 
-  function fitPose() {
+  function fitPose(dir = viewDir) {
     if (mode === '2d') return { pos: new THREE.Vector3(0, 60, 0), target: new THREE.Vector3(), zoom: 1 };
     const { w, h } = size();
-    const { hw, hh } = extents();
-    // Project the labelled bounding box and binary-search the closest distance at which it fits.
-    const ex = hw + LABEL_MARGIN;
-    const ey = hh + LABEL_MARGIN;
-    const corners = [[ex, ey], [-ex, ey], [ex, -ey], [-ex, -ey]].map(([x, y]) => new THREE.Vector3(x, 0, -y));
-    const limX = Math.max(w - 2 * PAD.x, 80) / w;
-    const limY = Math.max(h - 2 * PAD.y, 80) / h;
+    // Project the vertices and binary-search the closest distance at which they fit.
+    const corners = framePoints().map((p) => toWorld(p));
+    const { top, bottom, x } = pads();
+    const limX = Math.max(w - 2 * x, 80) / w;
+    // NDC band of the free area (the principal point sits in its middle, see applyViewOffset)
+    const yMax = 1 - (2 * top) / h;
+    const yMin = -1 + (2 * bottom) / h;
     const cam = persp.clone();
-    cam.aspect = w / h;
-    cam.updateProjectionMatrix();
+    applyViewOffset(cam, w, h);
     const fits = (d) => {
-      cam.position.copy(viewDir).multiplyScalar(d);
+      cam.position.copy(dir).multiplyScalar(d);
       cam.lookAt(0, 0, 0);
       cam.updateMatrixWorld();
       return corners.every((c) => {
         const p = c.clone().project(cam);
-        return Math.abs(p.x) <= limX && Math.abs(p.y) <= limY && p.z < 1;
+        return Math.abs(p.x) <= limX && p.y <= yMax && p.y >= yMin && p.z < 1;
       });
     };
     let lo = 1;
@@ -350,12 +584,12 @@ export function createViewer(container, { onGridStep } = {}) {
       if (fits(mid)) hi = mid;
       else lo = mid;
     }
-    return { pos: viewDir.clone().multiplyScalar(hi), target: new THREE.Vector3(), zoom: 1 };
+    return { pos: dir.clone().multiplyScalar(hi), target: new THREE.Vector3(), zoom: 1 };
   }
 
   function makeControls() {
     if (controls) controls.dispose();
-    controls = new OrbitControls(camera, labelRenderer.domElement);
+    controls = new OrbitControls(camera, labelLayer);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
     controls.screenSpacePanning = true;
@@ -380,8 +614,13 @@ export function createViewer(container, { onGridStep } = {}) {
 
   function setCameraPose(pose, animate) {
     state.userMoved = false;
+    // use up what is left of a drag's inertia, or it would turn the camera away from the new pose
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
     if (mode === '2d') updateOrthoFrustum();
-    if (!animate) {
+    if (!animate || reducedMotion.matches) {
+      state.camAnim = null;
       camera.position.copy(pose.pos);
       controls.target.copy(pose.target);
       if (mode === '2d') {
@@ -447,17 +686,18 @@ export function createViewer(container, { onGridStep } = {}) {
       else again = true;
     }
     if (controls.update()) again = true;
+    scaleDots();
     renderer.render(scene, camera);
-    labelRenderer.render(scene, camera);
+    renderGizmo();
+    layoutLabels();
     if (again) requestRender();
   }
 
   function resize() {
     const { w, h } = size();
     renderer.setSize(w, h);
-    labelRenderer.setSize(w, h);
-    persp.aspect = w / h;
-    persp.updateProjectionMatrix();
+    measureLabels(); // label fonts depend on the screen width
+    applyViewOffset(persp, w, h);
     updateOrthoFrustum();
     mats.forEach((m) => m.resolution.set(w, h));
     // New aspect ratio (rotation, fullscreen, window resize): keep the triangle framed unless the
@@ -471,6 +711,7 @@ export function createViewer(container, { onGridStep } = {}) {
   makeControls();
   resize();
   setCameraPose(fitPose(), false);
+  document.fonts?.ready.then(resize); // label sizes change once the web fonts arrive
 
   // ---------- Public API ----------
   return {
@@ -487,7 +728,8 @@ export function createViewer(container, { onGridStep } = {}) {
       root.visible = true;
       heightGroup.visible = state.showHeights;
       state.target = pts;
-      if (first || !state.pts) {
+      if (first || !state.pts || reducedMotion.matches) {
+        state.anim = null;
         state.pts = pts;
         applyGeometry(pts, data.angles);
         state.target = null;
@@ -503,7 +745,9 @@ export function createViewer(container, { onGridStep } = {}) {
       state.has = false;
       state.data = null;
       state.pts = null;
+      state.geo = null;
       state.anim = null;
+      state.target = null;
       root.visible = false;
       requestRender();
     },
@@ -514,6 +758,7 @@ export function createViewer(container, { onGridStep } = {}) {
       if (m === mode) return;
       mode = m;
       camera = m === '2d' ? ortho : persp;
+      placeGround();
       makeControls();
       setCameraPose(fitPose(), false);
     },
@@ -534,9 +779,50 @@ export function createViewer(container, { onGridStep } = {}) {
     resetView() {
       setCameraPose(fitPose(), true);
     },
+    /** Frame the whole triangle again, keeping the current viewing direction (3D). */
+    fitView() {
+      let dir = viewDir;
+      if (mode === '3d') {
+        const d = camera.position.clone().sub(controls.target);
+        // looking from below the plane or straight along it: fall back to the default direction
+        if (d.lengthSq() > 1e-9 && d.normalize().y > 0.05) dir = d;
+      }
+      setCameraPose(fitPose(dir), true);
+    },
     setShowHeights(v) {
       state.showHeights = v;
       heightGroup.visible = v;
+      if (!state.userMoved) setCameraPose(fitPose(), true); // altitudes of an obtuse triangle reach outside it
+      requestRender();
+    },
+    /** Angle arcs, sectors and values. */
+    setShowAngles(v) {
+      state.showAngles = v;
+      [...arcs, ...sectors].forEach((o) => (o.visible = v));
+      requestRender();
+    },
+    /** Side lengths (the sides themselves always stay). */
+    setShowSides(v) {
+      state.showSides = v;
+      requestRender();
+    },
+    /** Call after the page's theme changed. */
+    updateColors() {
+      colors = readColors();
+      renderer.setClearColor(colors.bg, 1);
+      shadow.material.color.set(colors.shadow);
+      shadow.material.opacity = colors.shadowOpacity;
+      coreMat.color.set(colors.dot);
+      if (state.pts) buildPlate(state.pts);
+      dotMat.color.set(colors.edge);
+      axisMat.color.set(colors.axis);
+      for (let i = 0; i < 3; i++) {
+        sectors[i].material.opacity = colors.sector;
+        edges[i].material.color.set(colors.edge);
+        [sectors[i], arcs[i]].forEach((o) => o.material.color.set(colors.angle));
+        Object.values(heights[i]).forEach((o) => o.material.color.set(colors.height));
+      }
+      buildGrid(gridStep);
       requestRender();
     },
     setShowGrid(v) {
@@ -548,6 +834,18 @@ export function createViewer(container, { onGridStep } = {}) {
     /** Camera state, for automated tests. */
     cameraState() {
       return { pos: camera.position.toArray(), target: controls.target.toArray(), zoom: camera.zoom, mode };
+    },
+    /** Vertices A, B, C in viewer pixels (automated tests). */
+    screenPoints() {
+      const { w, h } = size();
+      return dots.map((d) => {
+        const p = d.position.clone().project(camera);
+        return { x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h };
+      });
+    },
+    /** Angle arcs: segments stored vs segments the renderer draws (automated tests). */
+    arcState() {
+      return arcs.map((l) => ({ segments: l.geometry.attributes.instanceStart.count, drawn: Math.min(l.geometry.instanceCount, l.geometry._maxInstanceCount ?? Infinity) }));
     },
   };
 }

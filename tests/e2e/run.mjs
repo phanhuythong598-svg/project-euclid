@@ -1,14 +1,17 @@
 // End-to-end UI check driving headless Microsoft Edge / Chrome over the DevTools Protocol.
 // No extra dependencies (Node ≥ 22 has a global WebSocket).
 // Usage: node tests/e2e/run.mjs <url> <outDir> [browserPath]
+// The checks are split in independent parts, each with its own browser, that run at the same time.
+// E2E_PART=solve|view|input|wide|narrow runs a single part.
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const url = process.argv[2] || 'http://127.0.0.1:5191/';
-const out = process.argv[3] || 'e2e-out';
+const out = resolve(process.argv[3] || 'e2e-out');
 const candidates = [
   process.argv[4],
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -20,11 +23,29 @@ const browserPath = candidates.find((p) => existsSync(p));
 if (!browserPath) throw new Error('No Chromium-based browser found');
 mkdirSync(out, { recursive: true });
 
-const PORT = 9400 + Math.floor(Math.random() * 400);
+const PARTS = ['solve', 'view', 'input', 'wide', 'narrow'];
+const part = process.env.E2E_PART;
+if (!part) {
+  const codes = await Promise.all(PARTS.map((p) => new Promise((done) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), url, out, browserPath], { env: { ...process.env, E2E_PART: p } });
+    let log = '';
+    child.stdout.on('data', (d) => (log += d));
+    child.stderr.on('data', (d) => (log += d));
+    child.on('close', (code) => { console.log(`===== ${p} =====\n${log}`); done(code); });
+  })));
+  const reports = PARTS.map((p) => join(out, `report-${p}.json`)).filter((f) => existsSync(f)).map((f) => JSON.parse(readFileSync(f, 'utf8')));
+  const total = reports.flatMap((r) => r.results);
+  console.log(`TOTAL ${total.filter((r) => r.pass).length}/${total.length} checks passed; parts failed: ${PARTS.filter((_, i) => codes[i]).join(', ') || 'none'}`);
+  process.exit(codes.some(Boolean) ? 1 : 0);
+}
+if (!PARTS.includes(part)) throw new Error('Unknown part ' + part);
+try { rmSync(join(out, `report-${part}.json`)); } catch { /* first run */ }
+
+const PORT = 9400 + PARTS.indexOf(part) * 100 + Math.floor(Math.random() * 100);
 const profile = mkdtempSync(join(tmpdir(), 'euclid-e2e-'));
 const proc = spawn(browserPath, [
   '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
-  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--hide-scrollbars', '--no-first-run', 'about:blank',
+  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-first-run', 'about:blank',
 ], { stdio: 'ignore' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -105,7 +126,7 @@ const pressEnter = async () => {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
 };
 const text = (sel) => evaluate(`document.querySelector(${JSON.stringify(sel)})?.textContent.trim()`);
-const visible = (sel) => evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; })()`);
+const visible = (sel) => evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.checkVisibility(); })()`);
 
 const results = [];
 const check = (name, pass, detail = '') => {
@@ -114,6 +135,7 @@ const check = (name, pass, detail = '') => {
 };
 
 await send('Page.enable');
+await send('DOM.enable');
 await send('Runtime.enable');
 await send('Log.enable');
 await send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
@@ -125,185 +147,448 @@ async function load(width, height, mobile) {
   await sleep(2500);
 }
 
-// ================= DESKTOP =================
-await load(1440, 900, false);
-check('Desktop: page title', (await evaluate('document.title')).includes('Euclid'));
-check('Desktop: WebGL canvas present', await evaluate(`!!document.querySelector('#viewer canvas')`));
-check('Desktop: initial sample solved (3-4-5 right at C)', (await text('#resKind')) === 'Tam giác vuông tại C', await text('#resKind'));
-const layout = await evaluate(`(() => { const p = document.querySelector('.panel').getBoundingClientRect(); const s = document.querySelector('.stage').getBoundingClientRect(); return { p: p.width, s: s.width, total: innerWidth }; })()`);
-check('Desktop: panel ≈ 30% / stage ≈ 70%', Math.abs(layout.p / layout.total - 0.3) < 0.03, JSON.stringify(layout));
-check('Desktop: no horizontal overflow', await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-const minFont = await evaluate(`Math.min(...[...document.querySelectorAll('body *')].filter(e => e.childNodes.length && [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && e.getClientRects().length).map(e => parseFloat(getComputedStyle(e).fontSize)))`);
-check('Desktop: smallest visible text ≥ 12px', minFont >= 12, `${minFont}px`);
-await shot('01-desktop-initial');
-
-// every sample
-const sampleNames = await evaluate(`[...document.querySelectorAll('.sample b')].map(b => b.textContent)`);
-for (let i = 0; i < sampleNames.length; i++) {
-  await click(`.sample:nth-child(${i + 1})`);
+const setTheme = (dark) => evaluate(`(() => { if ((document.documentElement.dataset.theme === 'dark') !== ${dark}) document.querySelector('#btnTheme').click(); })()`);
+const selectSample = async (name) => {
+  const ok = await evaluate(`(() => { const b = [...document.querySelectorAll('.sample')].find(b => b.querySelector('.sample-name').textContent === ${JSON.stringify(name)}); if (!b) return false; b.click(); return true; })()`);
+  if (!ok) throw new Error('missing sample ' + name);
   await sleep(150);
-  const err = (await visible('#formError')) ? await text('#formError') : '';
-  const kind = (await visible('#resKind')) ? await text('#resKind') : '';
-  const expectError = sampleNames[i].includes('vô nghiệm');
-  check(`Sample "${sampleNames[i]}"`, expectError ? err.includes('Không tồn tại') : !err && kind, err || kind);
+};
+const cardText = (key) => evaluate(`document.querySelector('.val[data-key="${key}"] .val-main')?.textContent.trim()`);
+const escape = async () => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(100);
+};
+/** Visible figure labels that touch each other, a floating toolbar, or leave the viewer. */
+const labelProblems = () => evaluate(`(() => {
+  const r = (e) => e.getBoundingClientRect();
+  const hit = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+  const v = r(document.querySelector('#viewer'));
+  const ls = [...document.querySelectorAll('.lbl')].filter(e => e.style.display !== 'none');
+  const bars = [...document.querySelectorAll('.seg-mode, .tools')];
+  const bad = [];
+  ls.forEach((e, i) => {
+    const b = r(e);
+    if (b.left < v.left || b.right > v.right || b.top < v.top || b.bottom > v.bottom) bad.push(e.textContent + ' outside');
+    ls.slice(i + 1).forEach(o => hit(b, r(o)) && bad.push(e.textContent + ' × ' + o.textContent));
+    bars.forEach(o => hit(b, r(o)) && bad.push(e.textContent + ' × toolbar'));
+  });
+  // an angle label must read as its own corner
+  const mid = (e) => { const b = r(e); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; };
+  const pts = window.__euclid.screenPoints().map(p => [p.x + v.left, p.y + v.top]);
+  [...document.querySelectorAll('.lbl-angle')].forEach((e, i) => {
+    if (e.style.display === 'none') return;
+    const d = pts.map(p => Math.hypot(p[0] - mid(e)[0], p[1] - mid(e)[1]));
+    if (d.indexOf(Math.min(...d)) !== i) bad.push(e.textContent + ' at the wrong corner');
+  });
+  return ls.length ? bad : ['no labels'];
+})()`);
+/** WCAG contrast of every visible text against the nearest opaque background. */
+const lowContrast = () => evaluate(`(() => {
+  const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgba = (c) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data]; };
+  const lum = (c) => { const [r, g, b] = c.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const bgOf = (e) => { for (; e; e = e.parentElement) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] === 255) return c; } return [255, 255, 255, 255]; };
+  const out = new Set();
+  document.querySelectorAll('body *').forEach(e => {
+    if (!e.checkVisibility({ visibilityProperty: true }) || e.closest(':disabled, .toast, .gizmo')) return;
+    if (![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return;
+    const a = lum(rgba(getComputedStyle(e).color).slice(0, 3)), b = lum(bgOf(e).slice(0, 3));
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) out.add(e.tagName + '.' + (e.className.baseVal ?? e.className) + ' "' + e.textContent.trim().slice(0, 20) + '" ' + ratio.toFixed(2));
+  });
+  return [...out];
+})()`);
+await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: out, eventsEnabled: true }).catch(() => {});
+
+// ================= SOLVE: results, solution, samples, copy, import / export =================
+async function partSolve() {
+  await load(1440, 900, false);
+  check('Page title', (await evaluate('document.title')).includes('Euclid Studio'));
+  check('Initial sample solved (right at C, legs 3 and 4)', (await text('#resKind')) === 'Tam giác vuông tại C', await text('#resKind'));
+  check('Right type shows the fixed angle read-only with a lock (C = 90°)', await evaluate(`(() => { const c = document.querySelector('#in-C'); return c.readOnly && c.value === '90°' && getComputedStyle(c.parentElement.querySelector('.lock')).display !== 'none'; })()`));
+  check('Exact values use "=", rounded values use "≈", no redundant zeros', (await cardText('c')) === 'c = 5' && (await cardText('A')) === 'A ≈ 36,8699°' && (await cardText('C')) === 'C = 90°', [await cardText('c'), await cardText('A'), await cardText('C')].join(' | '));
+  check('Given values are tagged "Đã cho", computed ones are not', await evaluate(`(() => { const b = (k) => document.querySelector('.val[data-key="' + k + '"] .origin')?.textContent; return b('a') === 'Đã cho' && !b('c') && b('C') === 'Đã cho' && !b('A'); })()`));
+  check('Sides and angles in separate groups', await evaluate(`[...document.querySelectorAll('#resSides .val')].map(e => e.dataset.key).join('') === 'abc' && [...document.querySelectorAll('#resAngles .val')].map(e => e.dataset.key).join('') === 'ABC'`));
+  check('Area and perimeter', (await text('#resArea')) === '6' && (await text('#resPerim')) === '12');
+  check('Altitudes start folded', !(await visible('#resHeights .height-val')));
+  await click('#heightsBox summary');
+  const hts = await evaluate(`[...document.querySelectorAll('#resHeights .height-val')].map(e => e.textContent).join(' | ')`);
+  check('Altitudes unfold (h_a = 4, h_b = 3, h_c = 2,4)', hts === 'ha = 4 | hb = 3 | hc = 2,4' && (await visible('#resHeights .height-val')), hts);
+  check('Result is confirmed by the independent check', (await text('#resVerify')).includes('Đã kiểm tra lại') && !(await evaluate(`document.querySelector('#resVerify').classList.contains('bad')`)));
+
+  check('Solution starts folded', !(await visible('.step')));
+  await click('#stepsPanel > summary');
+  await sleep(700);
+  check('Solution unfolds and scrolls into view', (await visible('.step')) && (await evaluate(`document.querySelector('.step').getBoundingClientRect().bottom < innerHeight`)));
+  const shortSteps = await evaluate(`[...document.querySelectorAll('.step')].map(s => s.querySelector('.step-title').textContent + ' → ' + (s.querySelector('.step-result')?.getAttribute('aria-label') ?? ''))`);
+  check('Each step shows its result', shortSteps.includes('Tính cạnh huyền c → c = 5') && shortSteps.includes('Tính góc A → A ≈ 36,8699°') && shortSteps.includes('Dữ kiện → a = 3, b = 4'), shortSteps.join(' | '));
+  check('Detailed formulas start hidden', !(await visible('.step-formulas')));
+  await click('#btnFormulas');
+  const nMath = await evaluate(`document.querySelectorAll('.step-formulas msqrt, .step-formulas mfrac').length`);
+  check('Detailed formulas on demand (MathML roots and fractions)', (await visible('.step-formulas')) && nMath >= 4 && (await text('#stepsBody')).includes('Py-ta-go'), nMath + ' roots/fractions');
+  check('Steps contain no NaN/undefined', !/NaN|undefined/.test(await text('#stepsBody')));
+  check('One accent: letters and values use the text colours only', await evaluate(`(() => { const ok = new Set(['--text', '--muted', '--total-text'].map(v => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'var(' + v + ')'; const c = getComputedStyle(e).color; e.remove(); return c; })); return [...document.querySelectorAll('.var, .lbl, .lbl i, .step mi, .val-main, .metrics dd')].every(e => ok.has(getComputedStyle(e).color)); })()`));
+  await shot('solve-steps-formulas');
+  await click('#btnFormulas');
+  check('Detailed formulas hide again', !(await visible('.step-formulas')));
+  await click('#stepsPanel > summary');
+
+  await click('#btnSidebar');
+  await sleep(300);
+  await click('#samples summary');
+  check('Samples list opens', (await evaluate(`document.querySelector('#samples').open`)) && (await visible('.sample')));
+  const sampleNames = await evaluate(`[...document.querySelectorAll('.sample-name')].map(e => e.textContent)`);
+  await click('.sample[data-sample="10"]');
+  await sleep(900);
+  await click('.sample[data-sample="5"]');
+  await sleep(900);
+  const arcs = await evaluate('window.__euclid.arcState()');
+  check('Every angle arc fully drawn after switching triangles (right → obtuse)', arcs.length === 3 && arcs.every((a) => a.segments > 2 && a.drawn === a.segments), JSON.stringify(arcs));
+  for (const name of sampleNames) {
+    await selectSample(name);
+    const err = (await visible('#formError')) ? await text('#formError') : '';
+    const kind = (await visible('#resKind')) ? await text('#resKind') : '';
+    const none = name === 'Vô nghiệm';
+    check('Sample "' + name + '"', none ? err.includes('Không tồn tại') && !(await visible('#resultsBody')) : !err && kind, err || kind);
+    if (!none) {
+      await sleep(900);
+      const bad = await labelProblems();
+      check('  labels clear of each other and of the toolbar', bad.length === 0, bad.join('; '));
+    }
+  }
+
+  await selectSample('Có hai nghiệm');
+  await sleep(900);
+  check('Two solutions: switch visible with 2 options', (await visible('#solSeg')) && (await evaluate(`document.querySelectorAll('#solSeg button').length`)) === 2);
+  const sol1 = await text('#resAngles');
+  const h1 = await canvasHash();
+  await click('#solSeg button:nth-child(2)');
+  await sleep(900);
+  const sol2 = await text('#resAngles');
+  check('Two solutions: switching changes the values', sol1 !== sol2, sol1 + ' → ' + sol2);
+  check('Two solutions: switching redraws the model', h1 !== (await canvasHash()));
+  const stepsText = await text('#stepsBody');
+  check('Two solutions: steps follow the chosen one', (await text('#stepsSol')).includes('Nghiệm 2') && stepsText.includes('hai khả năng') && stepsText.includes('Đang xem nghiệm 2'));
+  await shot('solve-solution-2');
+
+  await click('#btnCopy');
+  await sleep(300);
+  let clip = await evaluate(`navigator.clipboard.readText().catch(e => 'ERR ' + e.message)`);
+  check('Copy: both solutions and the data line on the clipboard', clip.includes('Nghiệm 1') && clip.includes('Nghiệm 2') && clip.includes('Diện tích') && clip.includes('Dữ kiện: a = 6; b = 10; A = 30'), clip.slice(0, 80).replace(/\n/g, ' | '));
+  check('Copy shows confirmation toast', (await text('#toast')).includes('Đã sao chép'));
+  await click('#stepsPanel > summary');
+  await sleep(600);
+  await click('#btnCopySteps');
+  await sleep(300);
+  clip = await evaluate(`navigator.clipboard.readText().catch(e => 'ERR ' + e.message)`);
+  check('Copy solution: text of the shown solution', clip.startsWith('CÁCH TÍNH KẾT QUẢ — NGHIỆM 2') && clip.includes('arcsin'), clip.slice(0, 60));
+
+  const exportPath = join(out, 'euclid-ket-qua.txt');
+  try { rmSync(exportPath); } catch {}
+  await click('#btnExport');
+  for (let i = 0; i < 30 && !existsSync(exportPath); i++) await sleep(100);
+  await sleep(200);
+  const exported = existsSync(exportPath) ? readFileSync(exportPath, 'utf8') : '';
+  check('Export: text file with results and both solutions\' steps', exported.includes('EUCLID — Kết quả') && exported.includes('CÁCH TÍNH KẾT QUẢ — NGHIỆM 1') && exported.includes('CÁCH TÍNH KẾT QUẢ — NGHIỆM 2'), exported.length + ' chars');
+  await click('#btnReset');
+  const { root } = await send('DOM.getDocument');
+  const setFile = async (path) => {
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#fileImport' });
+    await send('DOM.setFileInputFiles', { nodeId, files: [path] });
+    await sleep(600);
+  };
+  if (exported) await setFile(exportPath);
+  check('Import: the exported file restores the same problem', (await evaluate(`document.querySelector('#in-a').value + '|' + document.querySelector('#in-b').value + '|' + document.querySelector('#in-A').value`)) === '6|10|30' && (await evaluate(`document.querySelectorAll('#solSeg button').length`)) === 2);
+  const badPath = join(out, 'bad-input.txt');
+  writeFileSync(badPath, 'a = abc\nb = 4\n');
+  await setFile(badPath);
+  check('Import: invalid data is rejected before solving', (await text('#formError')).includes('Tệp không hợp lệ') && (await evaluate(`document.querySelector('#in-a').value`)) === '6', await text('#formError'));
+  const typedPath = join(out, 'typed-input.txt');
+  writeFileSync(typedPath, 'loại = vuông tại C\na = 5\nb = 12\n');
+  await setFile(typedPath);
+  check('Import: hand-written file with a triangle type', (await cardText('c')) === 'c = 13' && (await text('#resKind')) === 'Tam giác vuông tại C', await cardText('c'));
 }
 
-// two solutions
-await click('.sample:nth-child(5)');
-await sleep(900);
-const solButtons = await evaluate(`document.querySelectorAll('#solSeg button').length`);
-check('SSA: two-solution switch visible with 2 options', (await visible('#solSeg')) && solButtons === 2);
-const sol1 = await text('#resAngles');
-const h1 = await canvasHash();
-await shot('02-ssa-solution-1');
-await click('#solSeg button:nth-child(2)');
-await sleep(900);
-const sol2 = await text('#resAngles');
-check('SSA: switching to solution 2 changes values', sol1 !== sol2, `${sol1} → ${sol2}`);
-check('SSA: switching to solution 2 redraws the model', h1 !== (await canvasHash()));
-await shot('03-ssa-solution-2');
-
-// steps dialog
-await click('#btnSteps');
-await sleep(200);
-const nSteps = await evaluate(`document.querySelectorAll('#stepsBody .step').length`);
-const stepsText = await text('#stepsBody');
-check('Steps dialog opens with steps', (await evaluate(`document.querySelector('#stepsDialog').open`)) && nSteps >= 5, `${nSteps} steps`);
-check('Steps mention both SSA branches and chosen solution', stepsText.includes('hai khả năng') && stepsText.includes('Đang xem nghiệm 2'));
-check('Steps contain no NaN/undefined', !/NaN|undefined/.test(stepsText));
-await shot('04-steps-dialog');
-await click('#btnCloseSteps');
-check('Steps dialog closes', !(await evaluate(`document.querySelector('#stepsDialog').open`)));
-
-// copy
-await click('#btnCopy');
-await sleep(300);
-const clip = await evaluate(`navigator.clipboard.readText().catch(e => 'ERR ' + e.message)`);
-check('Copy puts both solutions on the clipboard', clip.includes('Nghiệm 1') && clip.includes('Nghiệm 2') && clip.includes('Diện tích'), clip.slice(0, 60).replace(/\n/g, ' | '));
-check('Copy shows confirmation toast', (await text('#toast')).includes('Đã sao chép'));
-
-// precision
-const before = await text('#resSides dd');
-await click('#precUp');
-const after = await text('#resSides dd');
-check('Precision +1 adds a decimal', after.split(',')[1]?.replace(/\D.*$/, '').length === before.split(',')[1]?.replace(/\D.*$/, '').length + 1, `${before} → ${after}`);
-await click('#precDown');
-
-// viewer controls
-await click('.sample:nth-child(10)');
-await sleep(1000);
-// Baseline after a reset: the first click inside the viewer fades out the usage hint overlay.
-await click('#btnResetView');
-await sleep(900);
-let h = await canvasHash();
-const cam0 = await evaluate('window.__euclid.cameraState()');
-await click('#btnZoomIn');
-await sleep(200);
-let h2 = await canvasHash();
-check('Zoom in changes the view', h !== h2);
-await click('#btnZoomOut');
-await click('#btnZoomOut');
-await sleep(200);
-check('Zoom out changes the view', h2 !== (await canvasHash()));
-await click('#btnResetView');
-await sleep(900);
-const cam1 = await evaluate('window.__euclid.cameraState()');
-const camDiff = Math.max(...cam0.pos.map((v, i) => Math.abs(v - cam1.pos[i])), ...cam0.target.map((v, i) => Math.abs(v - cam1.target[i])));
-check('Reset view returns to the fitted camera pose', camDiff < 1e-6, 'max diff ' + camDiff.toExponential(1));
-await drag('#viewer', 160, 40);
-await sleep(700);
-check('Mouse drag rotates the 3D model', (await canvasHash()) !== h);
-await click('#btnResetView');
-await sleep(900);
-await click('#btnHeights');
-await sleep(150);
-check('Altitudes toggle on (labels visible)', await evaluate(`[...document.querySelectorAll('.lbl-height')].some(e => e.style.display !== 'none' && e.textContent.startsWith('h'))`));
-await shot('05-3d-heights');
-h = await canvasHash();
-await click('#btnGrid');
-await sleep(150);
-check('Grid toggle changes the view', h !== (await canvasHash()));
-await click('#btnGrid');
-await click('#modeSeg button[data-mode="2d"]');
-await sleep(300);
-check('2D mode active', (await evaluate(`document.querySelector('#modeSeg .active').dataset.mode`)) === '2d');
-await shot('06-2d-heights');
-await drag('#viewer', 120, 0);
-await sleep(600);
-await shot('07-2d-panned');
-await click('#btnResetView');
-await sleep(800);
-await click('#btnHeights');
-await click('#modeSeg button[data-mode="3d"]');
-
-// fullscreen
-await click('#btnFullscreen');
-await sleep(500);
-const fsOn = await evaluate(`document.fullscreenElement === document.querySelector('#viewer') || document.querySelector('#viewer').classList.contains('pseudo-fs')`);
-check('Fullscreen enters', fsOn);
-await shot('08-fullscreen');
-await click('#btnFullscreen');
-await sleep(500);
-check('Fullscreen exits', !(await evaluate(`!!document.fullscreenElement || document.querySelector('#viewer').classList.contains('pseudo-fs')`)));
-
-// types, enter key, invalid input
-await click('#btnReset');
-check('Reset clears inputs and results', (await evaluate(`[...document.querySelectorAll('#form input')].every(i => !i.value)`)) && !(await visible('#resultsBody')));
-await click('#typeSeg button[data-type="right"]');
-check('Right type shows vertex chooser', await visible('#vertexRow'));
-await typeInto('#in-a', '5');
-await typeInto('#in-b', '12');
-await pressEnter();
-await sleep(300);
-check('Enter key solves; right at C with legs 5, 12 → c = 13', (await text('#resSides')).includes('13,0000'), await text('#resSides'));
-await click('#btnReset');
-await typeInto('#in-a', '1');
-await typeInto('#in-b', '2');
-await typeInto('#in-c', '3');
-await click('#btnSolve');
-check('Degenerate 1-2-3 reports collinear points', (await text('#formError')).includes('thẳng hàng'));
-await typeInto('#in-a', 'abc');
-await click('#btnSolve');
-check('Non-numeric input flagged on the field', (await evaluate(`document.querySelector('#in-a').parentElement.classList.contains('invalid')`)) && (await visible('#formError')));
-await click('#btnReset');
-await typeInto('#in-a', '3,5');
-await typeInto('#in-B', `36°52'`);
-await typeInto('#in-C', '90');
-await click('#btnSolve');
-check('Decimal comma and D°M′ angle input accepted', (await visible('#resultsBody')) && (await text('#resSides')).includes('3,5000'), await text('#resSides'));
-
-// ================= MOBILE =================
-for (const [w, hgt] of [[390, 844], [320, 640]]) {
-  await load(w, hgt, true);
-  check(`Mobile ${w}px: no horizontal overflow`, await evaluate('document.documentElement.scrollWidth <= innerWidth'), `${await evaluate('document.documentElement.scrollWidth')} vs ${w}`);
-  const small = await evaluate(`[...document.querySelectorAll('button, input')].filter(e => e.getClientRects().length).map(e => { const b = e.getBoundingClientRect(); return { t: (e.textContent || e.id).trim().slice(0, 18), h: Math.round(b.height), w: Math.round(b.width) }; }).filter(x => x.h < 34 || x.w < 34)`);
-  check(`Mobile ${w}px: all tap targets ≥ 34px`, small.length === 0, JSON.stringify(small));
-  const vb = await evaluate(`(() => { const b = document.querySelector('#viewer').getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; })()`);
-  check(`Mobile ${w}px: 3D viewer fits width`, vb[0] === w && vb[1] >= 300, vb.join('×'));
-  await shot(`09-mobile-${w}-top`);
-  // iPhone Safari has no element fullscreen API: the CSS overlay fallback must cover the whole screen.
-  await evaluate(`Element.prototype.requestFullscreen = undefined; Element.prototype.webkitRequestFullscreen = undefined;`);
-  await click('#btnFullscreen');
+// ================= VIEW: figure, toolbar, options menu, fullscreen =================
+async function partView() {
+  await load(1440, 900, false);
+  check('WebGL canvas present', await evaluate(`!!document.querySelector('#viewer canvas')`));
+  check('3D: axes gizmo shown (x, y, z)', await evaluate(`(() => { const g = document.querySelector('.gizmo'); return !!g && !g.hidden && g.textContent === 'xyz'; })()`));
+  await selectSample('Tam giác tù');
+  await sleep(1000);
+  let h = await canvasHash();
+  const cam0 = await evaluate('window.__euclid.cameraState()');
+  await click('#btnZoomIn');
+  await sleep(200);
+  const h2 = await canvasHash();
+  check('Zoom in changes the view', h !== h2);
+  await click('#btnZoomOut');
+  await click('#btnZoomOut');
+  await sleep(200);
+  check('Zoom out changes the view', h2 !== (await canvasHash()));
+  await click('#btnMore');
+  check('Options menu opens', (await visible('#morePop')) && (await evaluate(`document.querySelector('#btnMore').getAttribute('aria-expanded')`)) === 'true');
+  await click('#btnResetView');
+  await sleep(900);
+  const cam1 = await evaluate('window.__euclid.cameraState()');
+  const camDiff = Math.max(...cam0.pos.map((v, i) => Math.abs(v - cam1.pos[i])), ...cam0.target.map((v, i) => Math.abs(v - cam1.target[i])));
+  check('Reset view returns to the fitted camera pose', camDiff < 1e-6, 'max diff ' + camDiff.toExponential(1));
+  await escape();
+  check('Options menu closes with Escape', !(await visible('#morePop')));
+  await drag('#viewer', 160, 40);
+  await sleep(700);
+  check('Mouse drag rotates the 3D model', (await canvasHash()) !== h);
+  await click('#btnZoomOut');
   await sleep(300);
-  const fsRect = await evaluate(`(() => { const v = document.querySelector('#viewer'); const b = v.getBoundingClientRect(); return { pseudo: v.classList.contains('pseudo-fs'), w: Math.round(b.width), h: Math.round(b.height) }; })()`);
-  check(`Mobile ${w}px: fullscreen fallback (no API) covers the screen`, fsRect.pseudo && fsRect.w === w && fsRect.h === hgt, JSON.stringify(fsRect));
-  const vtx = await evaluate(`[...document.querySelectorAll('.lbl-vertex')].map(e => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; })`);
-  check(`Mobile ${w}px: whole triangle stays framed in fullscreen`, vtx.length === 3 && vtx.every(Boolean), JSON.stringify(vtx));
-  await shot(`09b-mobile-${w}-fullscreen-fallback`);
+  // the drag has inertia: compare only once the camera has come to rest
+  let camD = await evaluate('window.__euclid.cameraState()');
+  for (let i = 0, same = 0; i < 40 && same < 3; i++) {
+    await sleep(100);
+    const c = await evaluate('window.__euclid.cameraState()');
+    same = JSON.stringify(c) === JSON.stringify(camD) ? same + 1 : 0;
+    camD = c;
+  }
+  const dirOf = (c) => { const d = c.pos.map((v, i) => v - c.target[i]); const n = Math.hypot(...d); return d.map((x) => x / n); };
+  await click('#btnFit');
+  await sleep(900);
+  const camF = await evaluate('window.__euclid.cameraState()');
+  const dd = Math.max(...dirOf(camD).map((v, i) => Math.abs(v - dirOf(camF)[i])));
+  check('Fit view keeps the viewing direction and re-frames the triangle', dd < 1e-6 && Math.hypot(...camF.target) < 1e-9 && Math.abs(Math.hypot(...camF.pos) - Math.hypot(...camD.pos.map((v, i) => v - camD.target[i]))) > 0.01, 'dir diff ' + dd.toExponential(1));
+  await click('#btnMore');
+  await click('#btnResetView');
+  await sleep(900);
+  const shown = (cls) => evaluate(`[...document.querySelectorAll('.lbl-${cls}')].filter(e => e.style.display !== 'none').length`);
+  for (const [btn, cls, name, start] of [['#btnAngles', 'angle', 'Angles', 3], ['#btnSides', 'side', 'Side lengths', 3], ['#btnHeights', 'height', 'Altitudes', 0]]) {
+    const before = await shown(cls);
+    const hb = await canvasHash();
+    await click(btn);
+    await sleep(250);
+    const after = await shown(cls);
+    check(name + ' toggle on the figure', before === start && after === 3 - start && hb !== (await canvasHash()) && (await evaluate(`document.querySelector('${btn}').getAttribute('aria-pressed')`)) === String(!start), before + ' → ' + after);
+    if (start) await click(btn);
+  }
+  await sleep(200);
+  h = await canvasHash();
+  await click('#btnGrid');
+  await sleep(200);
+  check('Grid toggle changes the view', h !== (await canvasHash()));
+  await click('#btnGrid');
+  await shot('view-menu-heights-3d');
+  await click('#hModel');
+  await escape();
+  await click('#modeSeg button[data-mode="2d"]');
+  await sleep(300);
+  check('2D mode active', (await evaluate(`document.querySelector('#modeSeg .active').dataset.mode`)) === '2d');
+  check('Altitudes of an obtuse triangle stay in the frame', (await labelProblems()).length === 0 && (await evaluate(`document.querySelectorAll('.lbl-height').length`)) === 3, (await labelProblems()).join('; '));
+  await shot('view-2d-heights');
+
+  // true proportions in 2D: measure the drawn triangle between its vertex dots via the camera
+  await selectSample('Vuông tại C');
+  await sleep(1000);
+  const p = await evaluate('window.__euclid.screenPoints()');
+  const len = (i, j) => Math.hypot(p[i].x - p[j].x, p[i].y - p[j].y);
+  const [la, lb, lc] = [len(1, 2), len(2, 0), len(0, 1)];
+  check('2D: drawn sides are in the exact ratio 3 : 4 : 5', Math.abs(la / lb - 3 / 4) < 1e-3 && Math.abs(lc / lb - 5 / 4) < 1e-3, [la, lb, lc].map((x) => x.toFixed(1)).join(' : '));
+  await drag('#viewer', 120, 0);
+  await sleep(600);
+  const p2 = await evaluate('window.__euclid.screenPoints()');
+  check('2D: drag pans without distorting', Math.abs(p2[0].x - p[0].x - 120) < 40 && p2[0].x !== p[0].x && Math.abs(Math.hypot(p2[1].x - p2[2].x, p2[1].y - p2[2].y) - la) < 0.5, (p2[0].x - p[0].x).toFixed(1) + 'px');
+  await click('#modeSeg button[data-mode="3d"]');
+
   await click('#btnFullscreen');
-  await sleep(200);
-  check(`Mobile ${w}px: fullscreen fallback exits`, !(await evaluate(`document.querySelector('#viewer').classList.contains('pseudo-fs')`)));
-  await click('.sample:nth-child(5)');
-  await sleep(1200);
-  await shot(`10-mobile-${w}-viewer`);
-  await evaluate(`document.querySelector('#results').scrollIntoView()`);
-  await sleep(200);
-  await shot(`11-mobile-${w}-results`);
+  await sleep(500);
+  check('Fullscreen enters', await evaluate(`document.fullscreenElement === document.querySelector('#modelPanel') || document.querySelector('#modelPanel').classList.contains('pseudo-fs')`));
+  await click('#btnMore');
+  check('Fullscreen keeps the toolbar and options usable', (await visible('#btnZoomIn')) && (await visible('#btnResetView')));
+  await click('#btnMore');
+  await shot('view-fullscreen');
+  await click('#btnFullscreen');
+  await sleep(500);
+  check('Fullscreen exits', !(await evaluate(`!!document.fullscreenElement || document.querySelector('#modelPanel').classList.contains('pseudo-fs')`)));
+
+  // a very narrow triangle: labels move outside the corners instead of covering the sides
+  await evaluate(`(() => { document.querySelector('#btnReset').click(); const set = (k, v) => (document.querySelector('#in-' + k).value = v); set('a', '1'); set('b', '9'); set('c', '9'); document.querySelector('#btnSolve').click(); })()`);
+  await sleep(1000);
+  const thin = await labelProblems();
+  check('Narrow triangle (1, 9, 9): labels stay apart', thin.length === 0, thin.join('; '));
+  await shot('view-narrow');
+}
+
+// ================= INPUT: sidebar, form, errors, settings =================
+async function partInput() {
+  await load(1440, 900, false);
+  const expanded = () => evaluate(`document.querySelector('#btnSidebar').getAttribute('aria-expanded')`);
+  const share = () => evaluate(`(() => { const w = (s) => document.querySelector(s).getBoundingClientRect().width; return w('.model') / w('.workspace'); })()`);
+  const seen = (sel) => evaluate(`(() => { const e = document.querySelector('${sel}'); return getComputedStyle(e).visibility === 'visible' && e.getBoundingClientRect().left >= 0; })()`);
+  check('Sidebar starts closed and out of the tab order', (await expanded()) === 'false' && !(await seen('#sidebar')) && (await evaluate(`document.querySelector('#sidebar').inert`)));
+  const s0 = await share();
+  check('Model takes about 75% of the main area with the sidebar closed', Math.abs(s0 - 0.75) < 0.02, (s0 * 100).toFixed(1) + '%');
+  await click('#btnSidebar');
+  await sleep(400);
+  check('Sidebar opens beside the model, focus on side a', (await expanded()) === 'true' && (await seen('#sidebar')) && (await evaluate('document.activeElement.id')) === 'in-a' && (await evaluate(`document.querySelector('.model').getBoundingClientRect().left >= document.querySelector('#sidebar').getBoundingClientRect().right - 1`)));
+  check('Sidebar holds type, sides, angles, solve, reset, samples, import, export', await evaluate(`['#typeSeg', '#in-a', '#in-b', '#in-c', '#in-A', '#in-B', '#in-C', '#btnSolve', '#btnReset', '#samples', '#btnImport', '#btnExport'].every(s => document.querySelector('#sidebar ' + s)?.getClientRects().length)`));
+  await shot('input-sidebar');
+  await escape();
+  check('Escape closes the sidebar and returns the focus', (await expanded()) === 'false' && (await evaluate('document.activeElement.id')) === 'btnSidebar');
+  await click('#btnSidebar');
+  await sleep(300);
+
+  await click('#btnReset');
+  check('Reset clears inputs, results and solution', (await evaluate(`[...document.querySelectorAll('#form input:not([type=file])')].every(i => !i.value)`)) && !(await visible('#resultsBody')) && !(await visible('#stepsPanel')) && (await visible('#viewerEmpty')));
+  await click('#btnSolve');
+  check('Missing data: nothing entered', (await visible('#formError')) && !(await visible('#resultsBody')), await text('#formError'));
+  await typeInto('#in-A', '40'); await typeInto('#in-B', '60'); await typeInto('#in-C', '80');
+  await click('#btnSolve');
+  check('Missing data: three angles, no side', (await text('#formError')).includes('cạnh') && !(await visible('#resultsBody')), await text('#formError'));
+  await shot('input-error');
+  await click('#btnReset');
+  await click('#typeSeg button[data-type="right"]');
+  check('Right type shows the vertex chooser', await visible('#vertexSel'));
+  await typeInto('#in-a', '5');
+  await typeInto('#in-b', '12');
+  await pressEnter();
+  await sleep(300);
+  check('Enter key solves; right at C with legs 5, 12 → c = 13; sidebar stays open on desktop', (await cardText('c')) === 'c = 13' && (await expanded()) === 'true', await cardText('c'));
+  await click('#typeSeg button[data-type="equilateral"]');
+  check('Equilateral fixes all angles at 60° (read-only)', await evaluate(`['A','B','C'].every(k => { const e = document.querySelector('#in-' + k); return e.readOnly && e.value === '60°'; })`));
+  await click('#typeSeg button[data-type="any"]');
+  check('Leaving a type restores the angle fields', await evaluate(`['A','B','C'].every(k => !document.querySelector('#in-' + k).readOnly && document.querySelector('#in-' + k).value === '')`));
+  await click('#btnReset');
+  await typeInto('#in-a', '1'); await typeInto('#in-b', '2'); await typeInto('#in-c', '3');
+  await click('#btnSolve');
+  check('Degenerate 1-2-3 reports collinear points', (await text('#formError')).includes('thẳng hàng'));
+  await typeInto('#in-a', 'abc');
+  await click('#btnSolve');
+  check('Non-numeric input flagged on the field', (await evaluate(`document.querySelector('#in-a').parentElement.classList.contains('invalid')`)) && (await visible('#formError')));
+  await typeInto('#in-a', '-3');
+  await click('#btnSolve');
+  check('Negative side rejected', (await visible('#formError')) && !(await visible('#resultsBody')), await text('#formError'));
+  await click('#btnReset');
+  await typeInto('#in-a', '3,5'); await typeInto('#in-B', "36°52'"); await typeInto('#in-C', '90');
+  await click('#btnSolve');
+  check('Decimal comma and D°M′ angle input accepted', (await visible('#resultsBody')) && (await cardText('a')) === 'a = 3,5', await cardText('a'));
+
+  await click('#btnSettings');
+  check('Settings open', await visible('#settingsPop'));
+  await selectSample('Hai cạnh và góc xen giữa');
+  const before = await cardText('a');
+  // a = √39 = 6,2449979…: 4 and 5 decimals both show 6,245 (trailing zero dropped), 6 decimals show 6,244998
+  await click('#precUp'); await click('#precUp');
+  const after = await cardText('a');
+  check('Precision +2 shows more decimals (trailing zeros dropped)', before === 'a ≈ 6,245' && after === 'a ≈ 6,244998' && (await text('#precOut')) === '6', before + ' → ' + after);
+  for (let i = 0; i < 4; i++) await click('#precUp');
+  check('10 decimals still fit the results panel', await evaluate(`[...document.querySelectorAll('.val-num, .metrics dd')].every(e => e.scrollWidth <= e.clientWidth + 1) && ['.results', '#sidebar'].every(s => { const e = document.querySelector(s); return e.scrollWidth <= e.clientWidth; }) && [...document.querySelectorAll('.val-num, .metrics dd')].every(e => e.scrollWidth <= e.clientWidth && e.getClientRects().length && e.getBoundingClientRect().height < 40) && document.documentElement.scrollWidth <= innerWidth`));
+  check('10 decimals: numbers keep their size', (await evaluate(`[...document.querySelectorAll('.val-num')].every(e => getComputedStyle(e).fontSize === '22px')`)));
+  check('10 decimals: a rounded √39 is written with "≈"', (await cardText('a')).startsWith('a ≈ 6,2449979984'), await cardText('a'));
+  await shot('input-10-decimals');
+  for (let i = 0; i < 6; i++) await click('#precDown');
+  await escape();
+  check('Settings close with Escape', !(await visible('#settingsPop')));
+  await click('#btnSettings');
+  await click('#btnTheme');
+  check('Dark theme on', (await evaluate('document.documentElement.dataset.theme')) === 'dark' && (await evaluate(`document.querySelector('#btnTheme').getAttribute('aria-checked')`)) === 'true');
+  await click('#viewer');
+  check('Settings close on an outside press', !(await visible('#settingsPop')));
+  await load(1440, 900, false);
+  check('Dark theme is remembered', (await evaluate('document.documentElement.dataset.theme')) === 'dark');
+  await setTheme(false);
+  check('Dark theme off', (await evaluate('document.documentElement.dataset.theme')) === 'light');
+
+  // a browser without WebGL: no figure, but an explanation, the results and the steps
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: 'HTMLCanvasElement.prototype.getContext = () => null;' });
+  const errorsBefore = consoleErrors.length;
+  await load(1440, 900, false);
+  check('Without WebGL: results and steps shown, the missing figure explained', (await visible('#resultsBody')) && (await evaluate(`document.querySelectorAll('.step').length`)) > 5 && (await visible('#viewerEmpty p')) && (await text('#viewerEmpty p')).includes('WebGL') && !(await visible('#btnEmptyInput')));
+  consoleErrors.splice(errorsBefore); // three.js reports the missing context
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+}
+
+// ================= SIZES: layout, touch targets, contrast, screenshots =================
+async function partSizes(sizes) {
+  for (const [w, hgt] of sizes) {
+    const phone = w < 600;
+    const drawer = w < 1100;
+    const at = w + 'px: ';
+    await load(w, hgt, phone);
+    await setTheme(false);
+    const noOverflow = () => evaluate(`document.documentElement.scrollWidth <= innerWidth && ['.results', '#sidebar'].every(s => { const e = document.querySelector(s); return e.scrollWidth <= e.clientWidth; }) && [...document.querySelectorAll('.val-num, .metrics dd')].every(e => e.scrollWidth <= e.clientWidth && e.getClientRects().length && e.getBoundingClientRect().height < 40)`);
+    const lay = await evaluate(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const m = r('.model'), res = r('.results'); return { side: res.left >= m.right - 1 && Math.abs(res.top - m.top) < 2, below: res.top >= m.bottom - 1, share: +(m.width / (res.right - m.left)).toFixed(3), steps: r('.steps-panel').top >= Math.max(m.bottom, res.bottom) - 1 }; })()`);
+    check(at + (w >= 900 ? 'model beside results' : 'model above results') + ', solution below', lay.steps && (w >= 900 ? lay.side : lay.below), JSON.stringify(lay));
+    if (!drawer) check(at + 'model takes about 75%', Math.abs(lay.share - 0.75) < 0.02, lay.share);
+    let bad = await labelProblems();
+    check(at + 'figure labels clear', bad.length === 0, bad.join('; '));
+    await shot(w + '-light');
+    let low = await lowContrast();
+    await setTheme(true);
+    await sleep(300);
+    low = low.concat((await lowContrast()).map((x) => 'dark ' + x));
+    await shot(w + '-dark');
+    await setTheme(false);
+
+    await click('#btnSidebar');
+    await sleep(500);
+    await evaluate(`Promise.all(document.querySelector('#sidebar').getAnimations().map((a) => a.finished)).then(() => true)`);
+    check(at + (drawer ? 'sidebar slides over, page behind inert' : 'sidebar beside the model'), await evaluate(`(() => { const s = document.querySelector('#sidebar').getBoundingClientRect(); return s.left === 0 && s.right <= innerWidth && getComputedStyle(document.querySelector('#scrim')).display === '${drawer ? 'block' : 'none'}' && document.querySelector('#main').inert === ${drawer}; })()`));
+    await evaluate(`document.querySelector('#samples').open = true`);
+    const o1 = await noOverflow();
+    const small = () => evaluate(`[...document.querySelectorAll('button, input:not([type=file]), select, summary')].filter(e => e.checkVisibility({ visibilityProperty: true })).map(e => { let b = e.getBoundingClientRect(); return { t: (e.getAttribute('aria-label') || e.textContent || e.id).trim().slice(0, 20), h: Math.round(b.height - (e.closest('.seg') ? 2 * parseFloat(getComputedStyle(e, '::after').top) : 0)), w: Math.round(b.width) }; }).filter(x => x.h < 44 || x.w < 40)`);
+    const tiny = await small();
+    low = low.concat(await lowContrast());
+    await evaluate(`document.querySelector('#samples').open = false`);
+    await shot(w + '-sidebar');
+    await evaluate(`document.querySelector('#in-a').value = '6'; document.querySelector('#in-b').value = '8'`);
+    await click('#btnSolve');
+    await sleep(1000);
+    const isOpen = await evaluate(`document.body.classList.contains('sidebar-open')`);
+    check(at + 'solving ' + (drawer ? 'closes the drawer and shows the result' : 'keeps the sidebar open'), isOpen === !drawer && (await cardText('c')) === 'c = 10', await cardText('c'));
+
+    await selectSample('Có hai nghiệm');
+    await evaluate(`document.querySelector('#heightsBox').open = true; document.querySelector('#stepsPanel').open = true; document.querySelector('#btnFormulas').click(); document.querySelector('#btnMore').click()`);
+    await sleep(1200);
+    const o2 = await noOverflow();
+    check(at + 'no horizontal overflow (sidebar, two solutions, formulas)', o1 && o2);
+    const tiny2 = [...tiny, ...(await small())];
+    if (phone) check(at + 'touch targets ≥ 44px high, ≥ 40px wide', tiny2.length === 0, JSON.stringify(tiny2));
+    low = low.concat(await lowContrast());
+    check(at + 'text contrast ≥ 4.5:1 (light and dark)', low.length === 0, [...new Set(low)].join('; '));
+    await evaluate(`document.querySelector('#btnMore').click(); window.scrollTo(0, 0)`);
+    await sleep(500);
+    check(at + '2D/3D reacts at the very edge of its 44px track', await evaluate(`(() => { const b = document.querySelector('#modeSeg .active').getBoundingClientRect(); return [b.top - 2, b.bottom + 2].every(y => document.elementFromPoint(b.left + b.width / 2, y)?.dataset.mode === '3d'); })()`));
+    bad = await labelProblems();
+    check(at + 'labels clear with two solutions', bad.length === 0, bad.join('; '));
+    const minFont = await evaluate(`Math.min(...[...document.querySelectorAll('body *')].filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && e.getClientRects().length).map(e => parseFloat(getComputedStyle(e).fontSize)))`);
+    const keyFont = await evaluate(`Math.min(...[...document.querySelectorAll('.val-num, .metrics dd, .height-val')].map(e => parseFloat(getComputedStyle(e).fontSize)))`);
+    check(at + 'smallest text ≥ 12px, key numbers ≥ 18px', minFont >= 12 && keyFont >= 18, minFont + ' / ' + keyFont);
+    const { cssContentSize } = await send('Page.getLayoutMetrics');
+    const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: Math.min(cssContentSize.height, 4000), scale: 1 } });
+    writeFileSync(join(out, w + '-full.png'), Buffer.from(data, 'base64'));
+
+    if (phone) {
+      // iPhone Safari has no element fullscreen API: the CSS overlay fallback must cover the whole screen.
+      await evaluate('Element.prototype.requestFullscreen = undefined; Element.prototype.webkitRequestFullscreen = undefined; window.scrollTo(0, 0);');
+      await click('#btnFullscreen');
+      await sleep(500);
+      const fsRect = await evaluate(`(() => { const v = document.querySelector('#modelPanel'); const b = v.getBoundingClientRect(); return { pseudo: v.classList.contains('pseudo-fs'), w: Math.round(b.width), h: Math.round(b.height) }; })()`);
+      check(at + 'fullscreen fallback (no API) covers the screen', fsRect.pseudo && fsRect.w === w && fsRect.h === hgt, JSON.stringify(fsRect));
+      bad = await labelProblems();
+      check(at + 'whole triangle framed in fullscreen', bad.length === 0, bad.join('; '));
+      await click('#btnFullscreen');
+      await sleep(200);
+      check(at + 'fullscreen fallback exits', !(await evaluate(`document.querySelector('#modelPanel').classList.contains('pseudo-fs')`)));
+    }
+  }
+}
+
+try {
+  await { solve: partSolve, view: partView, input: partInput, wide: () => partSizes([[1920, 1080], [1440, 900], [1024, 768]]), narrow: () => partSizes([[768, 1024], [390, 844], [320, 640]]) }[part]();
+} catch (e) {
+  check('Part "' + part + '" ran to the end', false, e.stack);
 }
 
 check('No console errors or exceptions', consoleErrors.length === 0, consoleErrors.join(' | '));
 const failed = results.filter((r) => !r.pass);
-writeFileSync(join(out, 'report.json'), JSON.stringify({ url, results, consoleErrors }, null, 2));
+writeFileSync(join(out, `report-${part}.json`), JSON.stringify({ url, results, consoleErrors }, null, 2));
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 ws.close();
 proc.kill();

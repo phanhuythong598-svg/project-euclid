@@ -2,3 +2,8 @@ node_modules
 dist
 *.log
 .claude/
+
+# local review screenshots (V2 redesign)
+review-v2/
+review-v3/
+review-v4/

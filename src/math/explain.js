@@ -1,124 +1,202 @@
-// Step-by-step solution text (Vietnamese) for a solved triangle.
+// Step-by-step solution (Vietnamese) for a solved triangle. Every number shown is a value the solver
+// actually computed (or a display-only intermediate derived from them), formatted by `f`.
 import { SIDES, ANGLES, TYPE_NAMES } from './triangle.js';
+import { v, n, deg, op, mul, row, paren, frac, sqrt, sq, sub, idx, fn } from './formula.js';
 
-const DEG = Math.PI / 180;
 const others = (i) => [0, 1, 2].filter((k) => k !== i);
+const errText = (e) => (e === 0 ? '0' : e.toExponential(1).replace('.', ','));
 
 /**
  * @param {object} result  successful result of solveTriangle
  * @param {number} index   solution index
- * @param {(x:number)=>string} f  number formatter honoring the chosen precision
- * @returns {{title:string, lines:string[]}[]}
+ * @param {(x:number)=>string} f  number formatter honoring the chosen precision; f.rel(x) → '=' | '≈'
+ * @returns {{title:string, note:string, math:object[], text:string[], wide?:boolean, lines:string[]}[]}
+ *   result: the step's outcome as one formula node (absent when there is none);
+ *   brief: sentences of `text` that are part of the short version of the step;
+ *   math: formula nodes ({m: MathML, t: plain text}); lines: plain-text version of the whole step.
  */
 export function explain(result, index, f) {
+  const rel = f.rel || (() => '≈');
   const sol = result.solutions[index];
   const S = sol.sides;
   const G = sol.angles;
-  const d = (x) => `${f(x)}°`;
-  const steps = [];
-
-  // 1. Data
-  const data = [];
-  result.given.sides.forEach((k, i) => k && k.source === 'given' && data.push(`${SIDES[i]} = ${f(k.value)}`));
-  result.given.angles.forEach((k, i) => k && k.source === 'given' && data.push(`${ANGLES[i]} = ${d(k.value)}`));
-  const dataLines = [data.join(';  ')];
-  if (result.type !== 'any') {
-    dataLines.push(`Loại tam giác đã chọn: ${TYPE_NAMES[result.type]}${result.type === 'equilateral' ? '' : ` tại ${result.vertex}`}.`);
-  }
-  dataLines.push(...result.notes);
-  steps.push({ title: 'Dữ kiện', lines: dataLines });
-
-  // 2. Case
   const p = result.path;
-  steps.push({ title: 'Nhận dạng bài toán', lines: [`Trường hợp ${result.caseName}.`] });
 
-  // 3. Case-specific computation
-  const lines = [];
+  const N = (x) => n(f(x));
+  const D = (x) => deg(f(x));
+  const R = (x) => op(rel(x));
+  const sv = (i) => v(SIDES[i]);
+  const av = (i) => v(ANGLES[i]);
+  const sinOf = (x) => fn('sin', x);
+  const steps = [];
+  const add = (title, note, math = [], text = [], extra = {}) =>
+    steps.push({ title, note, math, text, ...extra, lines: [note, ...math.map((m) => m.t.trim()), ...text].filter(Boolean) });
+
+  // ---- Data ----
+  const data = [];
+  result.given.sides.forEach((k, i) => k && k.source === 'given' && data.push(row(sv(i), R(k.value), N(k.value))));
+  result.given.angles.forEach((k, i) => k && k.source === 'given' && data.push(row(av(i), R(k.value), D(k.value))));
+  const dataRow = row(...data.flatMap((x, i) => (i ? [op(','), x] : [x])));
+  const typeNote = result.type === 'any' ? '' : ` Đã chọn ${TYPE_NAMES[result.type].toLowerCase()}${result.type === 'equilateral' ? '' : ` tại ${result.vertex}`}.`;
+  add('Dữ kiện', `Trường hợp ${result.caseName}.${typeNote}`, [dataRow], result.notes, { result: dataRow, brief: result.notes });
+
+  // ---- Case-specific computation ----
+  const angleByCos = (i) => {
+    const [j, k] = others(i);
+    // display-only cosine, written without cancellation (same idea as the solver)
+    const c = ((S[j] - S[i]) * (S[j] + S[i]) + S[k] * S[k]) / (2 * S[j] * S[k]);
+    add(`Tính góc ${ANGLES[i]}`, 'Áp dụng định lý cos.', [
+      row(fn('cos', av(i)), op('='), frac(row(sq(sv(j)), op('+'), sq(sv(k)), op('−'), sq(sv(i))), row(n('2'), mul(), sv(j), mul(), sv(k)))),
+      row(op('='), frac(row(sq(N(S[j])), op('+'), sq(N(S[k])), op('−'), sq(N(S[i]))), row(n('2'), mul(), N(S[j]), mul(), N(S[k]))), R(c), N(c)),
+      row(op('⇒'), av(i), op('='), fn('arccos', N(c), true), R(G[i]), D(G[i])),
+    ], [], { result: row(av(i), R(G[i]), D(G[i])) });
+  };
+  const sideBySin = (i, r, note = 'Áp dụng định lý sin.') =>
+    add(`Tính cạnh ${SIDES[i]}`, note, [
+      row(sv(i), op('='), frac(row(sv(r), mul(), sinOf(av(i))), sinOf(av(r)))),
+      row(op('='), frac(row(N(S[r]), mul(), sinOf(D(G[i]))), sinOf(D(G[r]))), R(S[i]), N(S[i])),
+    ], [], { result: row(sv(i), R(S[i]), N(S[i])) });
+  const angleBySum = (m, j, k) =>
+    add(`Tính góc ${ANGLES[m]}`, 'Tổng ba góc của tam giác bằng 180°.', [
+      row(av(m), op('='), deg('180'), op('−'), av(j), op('−'), av(k)),
+      row(op('='), deg('180'), op('−'), D(G[j]), op('−'), D(G[k]), R(G[m]), D(G[m])),
+    ], [], { result: row(av(m), R(G[m]), D(G[m])) });
+
   if (p.caseId === 'SSS') {
-    lines.push('Kiểm tra bất đẳng thức tam giác: tổng hai cạnh bất kỳ lớn hơn cạnh còn lại ✓');
-    for (let i = 0; i < 3; i++) lines.push(...cosLawAngle(i, S, G, f, d));
-  } else if (p.caseId === 'ASA' || p.caseId === 'AAS') {
-    const m = p.derivedAngle;
-    const [j, k] = others(m);
-    lines.push(`${ANGLES[m]} = 180° − ${ANGLES[j]} − ${ANGLES[k]} = 180° − ${d(G[j])} − ${d(G[k])} = ${d(G[m])}`);
-    const r = p.ref;
-    lines.push(`Định lý sin: ${SIDES[0]}/sin A = ${SIDES[1]}/sin B = ${SIDES[2]}/sin C = ${SIDES[r]}/sin ${ANGLES[r]} = ${f(S[r])}/sin ${d(G[r])} = ${f(p.ratio)}`);
-    for (const i of others(r)) {
-      lines.push(`${SIDES[i]} = ${SIDES[r]}·sin ${ANGLES[i]} / sin ${ANGLES[r]} = ${f(S[r])}·sin ${d(G[i])} / sin ${d(G[r])} = ${f(S[i])}`);
-    }
+    add(
+      'Kiểm tra điều kiện tồn tại',
+      'Mỗi cạnh nhỏ hơn tổng hai cạnh còn lại, nên ba cạnh tạo thành một tam giác.',
+      [0, 1, 2].map((i) => {
+        const [j, k] = others(i);
+        return row(N(S[j]), op('+'), N(S[k]), op('>'), N(S[i]));
+      }),
+    );
+    [0, 1, 2].forEach(angleByCos);
   } else if (p.caseId === 'SAS') {
     const i = p.angleIndex;
     const [j, k] = others(i);
-    const x2 = S[j] ** 2 + S[k] ** 2 - 2 * S[j] * S[k] * Math.cos(G[i] * DEG);
-    lines.push(`Định lý cos: ${SIDES[i]}² = ${SIDES[j]}² + ${SIDES[k]}² − 2·${SIDES[j]}·${SIDES[k]}·cos ${ANGLES[i]}`);
-    lines.push(`${SIDES[i]}² = ${f(S[j])}² + ${f(S[k])}² − 2·${f(S[j])}·${f(S[k])}·cos ${d(G[i])} = ${f(x2)}`);
-    lines.push(`${SIDES[i]} = √${f(x2)} = ${f(S[i])}`);
-    lines.push(...cosLawAngle(j, S, G, f, d));
-    lines.push(...cosLawAngle(k, S, G, f, d));
+    if (G[i] === 90) {
+      const x2 = S[j] * S[j] + S[k] * S[k];
+      add(`Tính cạnh huyền ${SIDES[i]}`, `Góc ${ANGLES[i]} = 90° nên áp dụng định lý Py-ta-go.`, [
+        row(sv(i), op('='), sqrt(row(sq(sv(j)), op('+'), sq(sv(k))))),
+        row(op('='), sqrt(row(sq(N(S[j])), op('+'), sq(N(S[k])))), R(x2), sqrt(N(x2)), R(S[i]), N(S[i])),
+      ], [], { result: row(sv(i), R(S[i]), N(S[i])) });
+      add(`Tính góc ${ANGLES[j]}`, 'Trong tam giác vuông, sin góc nhọn = cạnh đối ÷ cạnh huyền.', [
+        row(av(j), op('='), fn('arcsin', frac(sv(j), sv(i)), true), op('='), fn('arcsin', frac(N(S[j]), N(S[i])), true), R(G[j]), D(G[j])),
+      ], [], { result: row(av(j), R(G[j]), D(G[j])) });
+      add(`Tính góc ${ANGLES[k]}`, 'Hai góc nhọn của tam giác vuông phụ nhau.', [
+        row(av(k), op('='), deg('90'), op('−'), av(j), R(G[k]), D(G[k])),
+      ], [], { result: row(av(k), R(G[k]), D(G[k])) });
+    } else {
+      const x2 = S[i] * S[i];
+      add(`Tính cạnh ${SIDES[i]}`, `Áp dụng định lý cos với góc xen giữa ${ANGLES[i]}.`, [
+        row(sq(sv(i)), op('='), sq(sv(j)), op('+'), sq(sv(k)), op('−'), n('2'), mul(), sv(j), mul(), sv(k), mul(), fn('cos', av(i))),
+        row(op('='), sq(N(S[j])), op('+'), sq(N(S[k])), op('−'), n('2'), mul(), N(S[j]), mul(), N(S[k]), mul(), fn('cos', D(G[i])), R(x2), N(x2)),
+        row(op('⇒'), sv(i), R(S[i]), N(S[i])),
+      ], [], { result: row(sv(i), R(S[i]), N(S[i])) });
+      angleByCos(j);
+      angleByCos(k);
+    }
+  } else if (p.caseId === 'ASA' || p.caseId === 'AAS') {
+    const m = p.derivedAngle;
+    const [j, k] = others(m);
+    angleBySum(m, j, k);
+    const r = p.ref;
+    add('Tỉ số định lý sin', 'Mỗi cạnh tỉ lệ với sin của góc đối diện.', [
+      row(frac(v('a'), sinOf(v('A'))), op('='), frac(v('b'), sinOf(v('B'))), op('='), frac(v('c'), sinOf(v('C')))),
+      row(frac(sv(r), sinOf(av(r))), op('='), frac(N(S[r]), sinOf(D(G[r]))), R(p.ratio), N(p.ratio)),
+    ], [], { result: row(frac(sv(r), sinOf(av(r))), R(p.ratio), N(p.ratio)) });
+    others(r).forEach((i) => sideBySin(i, r, ''));
   } else if (p.caseId === 'SSA') {
     const { ai, j, k } = p;
-    lines.push(`Định lý sin: sin ${ANGLES[j]} = ${SIDES[j]}·sin ${ANGLES[ai]} / ${SIDES[ai]} = ${f(S[j])}·sin ${d(G[ai])} / ${f(S[ai])} = ${f(p.sinY)}`);
+    add(`Tính sin ${ANGLES[j]}`, `Định lý sin với góc ${ANGLES[ai]} đã biết.`, [
+      row(sinOf(av(j)), op('='), frac(row(sv(j), mul(), sinOf(av(ai))), sv(ai))),
+      row(op('='), frac(row(N(S[j]), mul(), sinOf(D(G[ai]))), N(S[ai])), R(p.sinY), N(p.sinY)),
+    ], [], { result: row(sinOf(av(j)), R(p.sinY), N(p.sinY)) });
+    const Y = ANGLES[j];
     if (p.branches.length === 1) {
-      lines.push(`sin ${ANGLES[j]} = 1 ⇒ ${ANGLES[j]} = 90° (một nghiệm duy nhất).`);
+      add('Xét số nghiệm', `sin ${Y} = 1 nên ${Y} = 90°: bài toán có một nghiệm duy nhất.`, [
+        row(sinOf(av(j)), op('='), n('1'), op('⇒'), av(j), op('='), deg('90')),
+      ], [], { result: row(av(j), op('='), deg('90')) });
     } else {
       const [b1, b2] = p.branches;
-      lines.push(`sin ${ANGLES[j]} < 1 ⇒ hai khả năng: ${ANGLES[j]}₁ = arcsin(${f(p.sinY)}) = ${d(b1.Y)},  ${ANGLES[j]}₂ = 180° − ${ANGLES[j]}₁ = ${d(b2.Y)}`);
-      for (const [n, b] of [[1, b1], [2, b2]]) {
-        lines.push(
-          b.valid
-            ? `• ${ANGLES[j]}${n === 1 ? '₁' : '₂'}: ${ANGLES[ai]} + ${ANGLES[j]} = ${d(G[ai] + b.Y)} < 180° ⇒ hợp lệ.`
-            : `• ${ANGLES[j]}${n === 1 ? '₁' : '₂'}: ${ANGLES[ai]} + ${ANGLES[j]} = ${d(G[ai] + b.Y)} ≥ 180° ⇒ loại.`,
-        );
-      }
-      const valid = result.solutions.length;
-      lines.push(valid === 2 ? 'Kết luận: bài toán có HAI nghiệm.' : 'Kết luận: bài toán có MỘT nghiệm.');
-      if (valid === 2) lines.push(`Đang xem nghiệm ${index + 1} (${ANGLES[j]} = ${d(G[j])}).`);
+      const verdict = (b, k2) => {
+        const s = G[ai] + b.Y;
+        return `${Y}${k2}: ${ANGLES[ai]} + ${Y}${k2} ${rel(s)} ${f(s)}° ${b.valid ? '< 180° ⇒ nhận' : '≥ 180° ⇒ loại'}.`;
+      };
+      const count = result.solutions.length;
+      const conclusion = count === 2 ? `Kết luận: bài toán có HAI nghiệm. Đang xem nghiệm ${index + 1} (${Y} ${rel(G[j])} ${f(G[j])}°).` : 'Kết luận: bài toán có MỘT nghiệm.';
+      add(
+        'Xét số nghiệm',
+        `sin ${Y} < 1 nên có hai khả năng cho góc ${Y}.`,
+        [
+          row(idx(Y, 1), op('='), fn('arcsin', N(p.sinY), true), R(b1.Y), D(b1.Y)),
+          row(idx(Y, 2), op('='), deg('180'), op('−'), idx(Y, 1), R(b2.Y), D(b2.Y)),
+        ],
+        [
+          verdict(b1, '₁'),
+          verdict(b2, '₂'),
+          conclusion,
+        ],
+        { brief: [conclusion] },
+      );
     }
-    lines.push(`${ANGLES[k]} = 180° − ${ANGLES[ai]} − ${ANGLES[j]} = 180° − ${d(G[ai])} − ${d(G[j])} = ${d(G[k])}`);
-    lines.push(`${SIDES[k]} = ${SIDES[ai]}·sin ${ANGLES[k]} / sin ${ANGLES[ai]} = ${f(S[ai])}·sin ${d(G[k])} / sin ${d(G[ai])} = ${f(S[k])}`);
+    angleBySum(k, ai, j);
+    sideBySin(k, ai);
   }
-  steps.push({ title: 'Tính cạnh và góc còn lại', lines });
 
-  // 4. Area, perimeter, heights
+  // ---- Perimeter, area, heights ----
   const [a, b, c] = S;
-  const pp = (a + b + c) / 2;
-  const areaLines = [`Chu vi P = a + b + c = ${f(a)} + ${f(b)} + ${f(c)} = ${f(sol.perimeter)}`];
+  add('Tính chu vi', 'Chu vi bằng tổng độ dài ba cạnh.', [
+    row(v('P'), op('='), v('a'), op('+'), v('b'), op('+'), v('c')),
+    row(op('='), N(a), op('+'), N(b), op('+'), N(c), R(sol.perimeter), N(sol.perimeter)),
+  ], [], { result: row(v('P'), R(sol.perimeter), N(sol.perimeter)) });
+  const areaResult = { result: row(v('S'), R(sol.area), N(sol.area)) };
   if (p.areaAngle == null) {
     // three sides given: Heron's formula (this is what the solver computed)
-    areaLines.push(
-      `Nửa chu vi p = P / 2 = ${f(pp)}`,
-      `Công thức Heron: S = √[p(p − a)(p − b)(p − c)] = √[${f(pp)}·${f(pp - a)}·${f(pp - b)}·${f(pp - c)}] = ${f(sol.area)}`,
-    );
+    const pp = (a + b + c) / 2;
+    const hp = (x) => paren(row(v('p'), op('−'), v(x)));
+    add('Tính diện tích', 'Công thức Heron, với p là nửa chu vi.', [
+      row(v('p'), op('='), frac(v('P'), n('2')), R(pp), N(pp)),
+      row(v('S'), op('='), sqrt(row(v('p'), hp('a'), hp('b'), hp('c')))),
+      row(op('='), sqrt(row(N(pp), mul(), N(pp - a), mul(), N(pp - b), mul(), N(pp - c))), R(sol.area), N(sol.area)),
+    ], [], areaResult);
   } else {
     // otherwise: two sides and the given angle between them
     const g = p.areaAngle;
     const [j, k] = others(g);
-    areaLines.push(
-      `S = ½·${SIDES[j]}·${SIDES[k]}·sin ${ANGLES[g]} = ½·${f(S[j])}·${f(S[k])}·sin ${d(G[g])} = ${f(sol.area)}`,
-    );
+    add('Tính diện tích', `Nửa tích hai cạnh nhân sin góc xen giữa ${ANGLES[g]}.`, [
+      row(v('S'), op('='), frac(n('1'), n('2')), mul(), sv(j), mul(), sv(k), mul(), sinOf(av(g))),
+      row(op('='), frac(n('1'), n('2')), mul(), N(S[j]), mul(), N(S[k]), mul(), sinOf(D(G[g])), R(sol.area), N(sol.area)),
+    ], [], areaResult);
   }
-  steps.push({ title: 'Chu vi và diện tích', lines: areaLines });
-  steps.push({
-    title: 'Ba đường cao',
-    lines: [0, 1, 2].map((i) => `h${SIDES[i]} = 2S / ${SIDES[i]} = 2·${f(sol.area)} / ${f(S[i])} = ${f(sol.heights[i])}`),
-  });
+  add(
+    'Tính ba đường cao',
+    'Từ S = ½ · cạnh · đường cao tương ứng.',
+    [0, 1, 2].map((i) =>
+      row(sub('h', SIDES[i]), op('='), frac(row(n('2'), v('S')), sv(i)), op('='), frac(row(n('2'), mul(), N(sol.area)), N(S[i])), R(sol.heights[i]), N(sol.heights[i])),
+    ),
+    [],
+    { result: row(...[0, 1, 2].flatMap((i) => [...(i ? [op(',')] : []), sub('h', SIDES[i]), R(sol.heights[i]), N(sol.heights[i])])) },
+  );
 
-  // 5. Verification
-  const v = sol.verification;
-  steps.push({
-    title: 'Kiểm tra độc lập',
-    lines: [
-      ...v.checks.map((x) => `${x.pass ? '✓' : '✗'} ${x.name} — sai số tương đối ${x.error.toExponential(1).replace(".", ",")}`),
-      v.pass ? 'Kết quả thỏa mãn mọi hệ thức kiểm tra.' : 'CẢNH BÁO: có hệ thức kiểm tra không đạt.',
-    ],
-  });
+  // ---- Conclusion ----
+  add('Kết luận', `${sol.classification.label}.`, [
+    row(...[0, 1, 2].flatMap((i) => [...(i ? [op(',')] : []), sv(i), R(S[i]), N(S[i])])),
+    row(...[0, 1, 2].flatMap((i) => [...(i ? [op(',')] : []), av(i), R(G[i]), D(G[i])])),
+    row(v('S'), R(sol.area), N(sol.area), op(','), v('P'), R(sol.perimeter), N(sol.perimeter)),
+  ]);
+
+  // ---- Independent verification ----
+  const ver = sol.verification;
+  add(
+    'Kiểm tra độc lập',
+    ver.pass
+      ? 'Thay kết quả vào các hệ thức độc lập với cách tính ở trên: tất cả đều thỏa mãn.'
+      : 'CẢNH BÁO: có hệ thức kiểm tra không đạt.',
+    [],
+    ver.checks.map((x) => `${x.pass ? '✓' : '✗'} ${x.name} — sai số tương đối ${errText(x.error)}`),
+    { wide: true },
+  );
   return steps;
-}
-
-function cosLawAngle(i, S, G, f, d) {
-  const [j, k] = others(i);
-  const cos = (S[j] ** 2 + S[k] ** 2 - S[i] ** 2) / (2 * S[j] * S[k]);
-  return [
-    `cos ${ANGLES[i]} = (${SIDES[j]}² + ${SIDES[k]}² − ${SIDES[i]}²) / (2·${SIDES[j]}·${SIDES[k]}) = (${f(S[j])}² + ${f(S[k])}² − ${f(S[i])}²) / (2·${f(S[j])}·${f(S[k])}) = ${f(cos)} ⇒ ${ANGLES[i]} = ${d(G[i])}`,
-  ];
 }
