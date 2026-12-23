@@ -95,10 +95,11 @@ const shot = async (name) => {
   return createHash('sha1').update(data).digest('hex');
 };
 let clipN = 0;
-const canvasHash = async () => {
+/** Hash of the figure as shown; `skip` leaves out that many pixels at the top (the toolbar). */
+const canvasHash = async (skip = 0) => {
   const r = await evaluate(`JSON.stringify(document.querySelector('#viewer canvas').getBoundingClientRect())`);
   const b = JSON.parse(r);
-  const { data } = await send('Page.captureScreenshot', { format: 'png', clip: { x: b.x, y: b.y, width: b.width, height: b.height, scale: 0.5 } });
+  const { data } = await send('Page.captureScreenshot', { format: 'png', clip: { x: b.x, y: b.y + skip, width: b.width, height: b.height - skip, scale: 0.5 } });
   if (process.env.E2E_DEBUG) writeFileSync(join(out, 'clip-' + (++clipN) + '.png'), Buffer.from(data, 'base64'));
   return createHash('sha1').update(data).digest('hex');
 };
@@ -379,6 +380,14 @@ async function partView() {
   await escape();
   await click('#modeSeg button[data-mode="2d"]');
   await sleep(300);
+  // the graphics context can be taken away and given back
+  await sleep(700);
+  const beforeLoss = await canvasHash(80);
+  await evaluate(`(() => { window.__lose = document.querySelector('#viewer canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); window.__lose.loseContext(); })()`);
+  await sleep(300);
+  await evaluate('window.__lose.restoreContext()');
+  await sleep(800);
+  check('Figure comes back unchanged after a lost graphics context', (await canvasHash(80)) === beforeLoss);
   check('2D mode active', (await evaluate(`document.querySelector('#modeSeg .active').dataset.mode`)) === '2d');
   check('Altitudes of an obtuse triangle stay in the frame', (await labelProblems()).length === 0 && (await evaluate(`document.querySelectorAll('.lbl-height').length`)) === 3, (await labelProblems()).join('; '));
   await shot('view-2d-heights');
@@ -494,6 +503,13 @@ async function partInput() {
   check('Dark theme is remembered', (await evaluate('document.documentElement.dataset.theme')) === 'dark');
   await setTheme(false);
   check('Dark theme off', (await evaluate('document.documentElement.dataset.theme')) === 'light');
+
+  await click('#btnSidebar'); // closed again by the reload above
+  await sleep(500);
+  await click('#btnReset');
+  const solveAngle = async (A) => { await typeInto('#in-b', '7'); await typeInto('#in-c', '5'); await typeInto('#in-A', A); await click('#btnSolve'); return (await visible('#formError')) ? text('#formError') : text('#resBasis'); };
+  check('A space between digits is refused, not joined ("12 5" ≠ 125°)', (await solveAngle('12 5')).includes('dấu cách'));
+  check('Curly quotes of phone keyboards accepted (36°52’12”)', (await solveAngle('36°52’12”')).includes('A = 36,87°'), await text('#resBasis'));
 
   // a browser without WebGL: no figure, but an explanation, the results and the steps
   const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: 'HTMLCanvasElement.prototype.getContext = () => null;' });

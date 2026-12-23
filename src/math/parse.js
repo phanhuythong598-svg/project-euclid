@@ -1,13 +1,17 @@
 // Parse user-typed numbers. Accepts Vietnamese decimal comma ("3,5") and dot ("3.5").
 
 export const LIMITS = { min: 1e-9, max: 1e12 };
+const SPACE_ERROR = 'Không để dấu cách giữa các chữ số.';
 
 /**
  * @param {string} raw
  * @returns {{empty: true} | {value: number} | {error: string}}
  */
 export function parseNumber(raw) {
-  const s = String(raw ?? '').trim().replace(/\s+/g, '').replace(/°$/, '');
+  const typed = String(raw ?? '').trim().replace(/\s*°$/, '');
+  // a space between digits only groups thousands ("1 000"); anything else ("3 4") must not be read as 34
+  if (/\d\s+\d/.test(typed) && !/^\d{1,3}(\s\d{3})+([.,]\d+)?$/.test(typed)) return { error: SPACE_ERROR };
+  const s = typed.replace(/\s+/g, '');
   if (s === '') return { empty: true };
   if (s.includes(',') && s.includes('.')) {
     return { error: 'Chỉ dùng dấu phẩy hoặc dấu chấm cho phần thập phân, không dùng cả hai.' };
@@ -29,7 +33,10 @@ export function parseNumber(raw) {
  * @returns {{empty: true} | {value: number} | {error: string}}
  */
 export function parseAngle(raw) {
-  const s = String(raw ?? '').trim().replace(/\s+/g, '');
+  const typed = String(raw ?? '').trim();
+  if (/\d\s+\d/.test(typed)) return { error: `${SPACE_ERROR} Viết góc dạng 36,87 hoặc 36°52′.` };
+  // phone keyboards type curly quotes, some layouts "º"
+  const s = typed.replace(/\s+/g, '').replace(/º/g, '°').replace(/[‘’´`]/g, "'").replace(/[“”]/g, '"');
   const m = s.match(/^(\d+(?:[.,]\d+)?)°(?:(\d+(?:[.,]\d+)?)(?:'|′))?(?:(\d+(?:[.,]\d+)?)(?:''|″|"))?$/);
   if (m && (m[2] != null || m[3] != null)) {
     const num = (x) => (x == null ? 0 : Number(x.replace(',', '.')));

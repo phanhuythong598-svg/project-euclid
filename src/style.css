@@ -377,7 +377,8 @@ select option { background: var(--surface); color: var(--text); }
 @media (max-width: 899px) {
   .main { min-height: 0; }
   .workspace { display: block; height: auto; }
-  .model { height: clamp(380px, 58vh, 640px); margin-bottom: var(--gap); }
+  /* never as tall as a phone held sideways: a strip outside the figure is left to scroll the page with */
+  .model { --most: calc(100vh - 105px); height: min(clamp(380px, 58vh, 640px), max(240px, var(--most))); margin-bottom: var(--gap); }
   .results { overflow: visible; --row: 46px; }
   .results-head { position: static; background: none; }
 }
@@ -392,7 +393,7 @@ select option { background: var(--surface); color: var(--text); }
   .kind { font-size: 28px; line-height: 36px; }
   .sol-seg { width: 100%; }
   .model, .results, .steps-panel { border-radius: 0; }
-  .model { height: clamp(360px, 104vw, 500px); }
+  .model { height: min(clamp(360px, 104vw, 500px), max(240px, var(--most))); }
   .model-bar { padding: 8px; }
   .seg-mode button { width: 44px; }
   .menu { right: 8px; top: 60px; }

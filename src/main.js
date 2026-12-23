@@ -58,8 +58,9 @@ const viewerEl = $('#viewer');
 const modelPanel = $('#modelPanel');
 const viewer = createViewer(viewerEl, {
   onGridStep: (step) => ($('#gridNote').textContent = `1 ô lưới = ${String(Number(step.toPrecision(6))).replace('.', ',')} đơn vị`),
-  // keep the triangle clear of the toolbar at the top and of the notes at the bottom
-  insets: () => ({ top: $('#modelBar').offsetHeight + 4, bottom: 32 }),
+  // keep the triangle clear of the toolbar at the top and of the notes at the bottom;
+  // a wide and short panel (phone on its side) has room between the two toolbar groups
+  insets: () => ({ top: viewerEl.clientHeight < 340 && viewerEl.clientWidth >= 560 ? 4 : $('#modelBar').offsetHeight + 4, bottom: 32 }),
 });
 window.__euclid = { cameraState: () => viewer?.cameraState(), arcState: () => viewer?.arcState(), screenPoints: () => viewer?.screenPoints() }; // used by automated UI tests
 if (!viewer) {
@@ -477,9 +478,8 @@ $('#btnFormulas').addEventListener('click', (e) => {
 
 /** Text with the variable letters (a, B, …) set in math italics. */
 function titleParts(title) {
-  return title.split(/(?<=^|\s)([a-cA-C])(?=$|\s)/).map((part, i) =>
-    i % 2 ? varEl(part) : document.createTextNode(part),
-  );
+  // no lookbehind here: Safari before 16.4 rejects the whole script
+  return title.split(/(\s+)/).map((word) => (/^[a-cA-C]$/.test(word) ? varEl(word) : document.createTextNode(word)));
 }
 
 // ================= Copy / export / import =================

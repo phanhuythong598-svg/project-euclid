@@ -26,7 +26,7 @@ const AXES = [
   { name: 'y', dir: [0, 0, -1] },
   { name: 'z', dir: [0, 1, 0] },
 ];
-const GIZMO = { size: 84, margin: 10, minWidth: 560 };
+const GIZMO = { size: 84, margin: 10, minWidth: 560, minHeight: 340 };
 const ARC_SEGMENTS = 72;
 const toWorld = (p, y = 0, out = new THREE.Vector3()) => out.set(p.x, y, -p.y);
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -70,9 +70,14 @@ export function createViewer(container, { onGridStep, insets } = {}) {
   } catch (e) {
     return null;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(colors.bg, 1);
   container.appendChild(renderer.domElement);
+  // the browser may take the graphics context away (phone switching apps) and give it back empty:
+  // set the background again, upload the grid again and redraw
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    resize();
+    updateColors();
+  });
 
   const labelLayer = document.createElement('div');
   labelLayer.className = 'label-layer';
@@ -317,8 +322,12 @@ export function createViewer(container, { onGridStep, insets } = {}) {
   });
   const gOrigin = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), axisMat);
   gScene.add(gOrigin);
+  function gizmoFits() {
+    const { w, h } = size();
+    return w >= GIZMO.minWidth && h >= GIZMO.minHeight;
+  }
   function gizmoVisible() {
-    return state.has && size().w >= GIZMO.minWidth;
+    return state.has && gizmoFits();
   }
   function renderGizmo() {
     const on = gizmoVisible();
@@ -512,11 +521,11 @@ export function createViewer(container, { onGridStep, insets } = {}) {
     const r = insets?.() ?? { top: 0, bottom: 0 };
     const v = labels.vertex[0].h + 14;
     const s = state.showSides ? Math.max(...labels.side.map((l) => l.w)) + 18 : 0;
-    const { w, h } = size();
-    const air = w >= GIZMO.minWidth ? { x: w * 0.1, y: 0 } : { x: 0, y: 0 };
+    const { w } = size();
+    const air = w >= GIZMO.minWidth ? w * 0.1 : 0;
     // the axes sit in the bottom left corner: keep the figure above them
-    const low = w >= GIZMO.minWidth ? Math.max(r.bottom + v, GIZMO.size + GIZMO.margin + v) : r.bottom + v;
-    return { top: r.top + v + air.y, bottom: low, x: Math.max(air.x, Math.min(Math.max(s, labels.vertex[0].w + 20), w * 0.18)) };
+    const low = gizmoFits() ? Math.max(r.bottom + v, GIZMO.size + GIZMO.margin + v) : r.bottom + v;
+    return { top: r.top + v, bottom: low, x: Math.max(air, Math.min(Math.max(s, labels.vertex[0].w + 20), w * 0.18)) };
   }
   /** Shift the perspective camera's principal point to the middle of the free area. */
   function applyViewOffset(cam, w, h) {
@@ -534,6 +543,7 @@ export function createViewer(container, { onGridStep, insets } = {}) {
     return [new THREE.Vector2(WORLD / 2, WORLD / 3), new THREE.Vector2(-WORLD / 2, -WORLD / 3)];
   }
   const viewDir = new THREE.Vector3(0, 2.2, 1).normalize(); // from the front, ~66° above the plane: the plate shows its thickness, the shape stays close to true
+  let fitDir = viewDir; // direction kept by automatic fits (window resized, sidebar opened…)
 
   function size() {
     return { w: Math.max(1, container.clientWidth), h: Math.max(1, container.clientHeight) };
@@ -556,7 +566,7 @@ export function createViewer(container, { onGridStep, insets } = {}) {
     ortho.updateProjectionMatrix();
   }
 
-  function fitPose(dir = viewDir) {
+  function fitPose(dir = fitDir) {
     if (mode === '2d') return { pos: new THREE.Vector3(0, 60, 0), target: new THREE.Vector3(), zoom: 1 };
     const { w, h } = size();
     // Project the vertices and binary-search the closest distance at which they fit.
@@ -695,6 +705,7 @@ export function createViewer(container, { onGridStep, insets } = {}) {
 
   function resize() {
     const { w, h } = size();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); // changes with the browser zoom
     renderer.setSize(w, h);
     measureLabels(); // label fonts depend on the screen width
     applyViewOffset(persp, w, h);
@@ -713,9 +724,30 @@ export function createViewer(container, { onGridStep, insets } = {}) {
   setCameraPose(fitPose(), false);
   document.fonts?.ready.then(resize); // label sizes change once the web fonts arrive
 
+  /** Call after the page's theme changed. */
+  function updateColors() {
+    colors = readColors();
+    renderer.setClearColor(colors.bg, 1);
+    shadow.material.color.set(colors.shadow);
+    shadow.material.opacity = colors.shadowOpacity;
+    coreMat.color.set(colors.dot);
+    if (state.pts) buildPlate(state.pts);
+    dotMat.color.set(colors.edge);
+    axisMat.color.set(colors.axis);
+    for (let i = 0; i < 3; i++) {
+      sectors[i].material.opacity = colors.sector;
+      edges[i].material.color.set(colors.edge);
+      [sectors[i], arcs[i]].forEach((o) => o.material.color.set(colors.angle));
+      Object.values(heights[i]).forEach((o) => o.material.color.set(colors.height));
+    }
+    buildGrid(gridStep);
+    requestRender();
+  }
+
   // ---------- Public API ----------
   return {
     setTriangle(data, fmt) {
+      fitDir = viewDir;
       const { pts, scale } = layoutTriangle(data.sides, data.angles);
       const prevAng = state.data ? state.data.angles : data.angles;
       state.data = data;
@@ -757,6 +789,7 @@ export function createViewer(container, { onGridStep, insets } = {}) {
     setMode(m) {
       if (m === mode) return;
       mode = m;
+      fitDir = viewDir;
       camera = m === '2d' ? ortho : persp;
       placeGround();
       makeControls();
@@ -777,17 +810,18 @@ export function createViewer(container, { onGridStep, insets } = {}) {
       requestRender();
     },
     resetView() {
+      fitDir = viewDir;
       setCameraPose(fitPose(), true);
     },
     /** Frame the whole triangle again, keeping the current viewing direction (3D). */
     fitView() {
-      let dir = viewDir;
+      fitDir = viewDir;
       if (mode === '3d') {
         const d = camera.position.clone().sub(controls.target);
         // looking from below the plane or straight along it: fall back to the default direction
-        if (d.lengthSq() > 1e-9 && d.normalize().y > 0.05) dir = d;
+        if (d.lengthSq() > 1e-9 && d.normalize().y > 0.05) fitDir = d;
       }
-      setCameraPose(fitPose(dir), true);
+      setCameraPose(fitPose(), true);
     },
     setShowHeights(v) {
       state.showHeights = v;
@@ -806,25 +840,7 @@ export function createViewer(container, { onGridStep, insets } = {}) {
       state.showSides = v;
       requestRender();
     },
-    /** Call after the page's theme changed. */
-    updateColors() {
-      colors = readColors();
-      renderer.setClearColor(colors.bg, 1);
-      shadow.material.color.set(colors.shadow);
-      shadow.material.opacity = colors.shadowOpacity;
-      coreMat.color.set(colors.dot);
-      if (state.pts) buildPlate(state.pts);
-      dotMat.color.set(colors.edge);
-      axisMat.color.set(colors.axis);
-      for (let i = 0; i < 3; i++) {
-        sectors[i].material.opacity = colors.sector;
-        edges[i].material.color.set(colors.edge);
-        [sectors[i], arcs[i]].forEach((o) => o.material.color.set(colors.angle));
-        Object.values(heights[i]).forEach((o) => o.material.color.set(colors.height));
-      }
-      buildGrid(gridStep);
-      requestRender();
-    },
+    updateColors,
     setShowGrid(v) {
       state.showGrid = v;
       if (grid) grid.visible = v;
